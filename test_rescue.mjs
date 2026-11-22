@@ -74,7 +74,14 @@ try{
   assert(await evaluate("$('review').hidden"));
   const broken=join(dir,'malformed.json');writeFileSync(broken,'{');
   assert.match(await open(broken),/rejected/);
+  if(process.argv[2]){
+    assert.match(await open(process.argv[2]), /SYNTHETIC TEST DATA.*verified/);
+    assert.match(await evaluate('report'), /No journey end/);
+    assert.match(await evaluate('report'), /Tum/i);
+    assert(await evaluate("segments.filter(s=>s.length>=2).length >= 2 && $('rows').childElementCount > 0"));
+    console.log('PASS recovered trek route segments and event timeline');
+  }
   process.stdout.write('PASS offline Chrome file import, source labels, route segments, gap, summary, zoom, sample inspection, damaged and malformed files\n');
 }finally{
-  child.kill();await exited;clearTimeout(timer);rmSync(dir,{recursive:true,force:true});
+  child.kill();await exited;clearTimeout(timer);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});
 }

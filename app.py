@@ -18,6 +18,7 @@ Architecture:
 - Safe offline operation: No LLM dependencies, no internet, no map downloads.
 """
 
+from handheld import Handheld
 import journey
 import argparse
 import math
@@ -37,6 +38,9 @@ import navigation as nav
 
 # Stage 3: Offline Places Database & Assistance Discovery
 import places as plc
+from device_session import DeviceSession
+import global_places as world
+import sqlite3
 from ai_worker import ChatWorker
 
 # Auto-detect local virtualenv if pygame is not in current interpreter
@@ -103,6 +107,7 @@ class Colors:
 # ==============================================================================
 
 class Action(Enum):
+    TOUCH = auto()
     UP = auto()
     DOWN = auto()
     LEFT = auto()
@@ -433,9 +438,12 @@ class PygameDisplayAdapter(DisplayAdapter):
 # 3. Input Adapter Layer
 # ==============================================================================
 
+InputPayload = Optional[Union[str, Tuple[str, int, int]]]
+
+
 class InputAdapter(ABC):
     def __init__(self):
-        self.last_char: Optional[str] = None
+        self.last_char: InputPayload = None
 
     @abstractmethod
     def read_action(self, timeout_sec: float = 0.05) -> Action:
@@ -450,7 +458,8 @@ class PygameInputAdapter(InputAdapter):
     def __init__(self, app_ref=None):
         super().__init__()
         self.app_ref = app_ref
-        self.queue: List[Tuple[Action, Optional[str]]] = []
+        self.queue: List[Tuple[Action, InputPayload]] = []
+        self.finger = None
 
     def read_action(self, timeout_sec: float = 0.05) -> Action:
         if self.queue:
@@ -461,6 +470,27 @@ class PygameInputAdapter(InputAdapter):
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self.queue.append((Action.QUIT, None))
+            elif event.type in (pygame.KEYDOWN, pygame.KEYUP) and event.key == pygame.K_F12 and self.app_ref:
+                if self.app_ref.session.button(event.type == pygame.KEYDOWN):
+                    self.queue.append((Action.QUIT, None))
+            elif self.app_ref and self.app_ref.handheld and event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION):
+                if getattr(event,'touch',False) or getattr(event,'button',1)!=1:
+                    continue
+                if event.type==pygame.MOUSEMOTION and not event.buttons[0]:
+                    continue
+                w,h=pygame.display.get_window_size()
+                x,y=event.pos
+                phase={pygame.MOUSEBUTTONDOWN:'down',pygame.MOUSEBUTTONUP:'up',pygame.MOUSEMOTION:'move'}[event.type]
+                self.queue.append((Action.TOUCH,(phase,x*320//w,y*240//h)))
+            elif self.app_ref and self.app_ref.handheld and event.type in (pygame.FINGERDOWN,pygame.FINGERUP,pygame.FINGERMOTION):
+                if event.type==pygame.FINGERDOWN and self.finger is None:
+                    self.finger=event.finger_id
+                if self.finger!=event.finger_id:continue
+                phase={pygame.FINGERDOWN:'down',pygame.FINGERUP:'up',pygame.FINGERMOTION:'move'}[event.type]
+                x = min(319, int(event.x*320)) if 0 <= event.x <= 1 else -1
+                y = min(239, int(event.y*240)) if 0 <= event.y <= 1 else -1
+                self.queue.append((Action.TOUCH,(phase,x,y)))
+                if phase=='up':self.finger=None
             elif event.type == pygame.KEYDOWN:
                 is_text_mode = False
                 if self.app_ref:
@@ -550,6 +580,7 @@ SEARCH_KEYS = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") + ["SPACE", "DEL", "C
 
 
 class Screen(Enum):
+    JOURNEY = auto()
     HOME = auto()
     NAVIGATION = auto()
     WAYPOINTS = auto()
@@ -571,11 +602,16 @@ class SURVIVEXApp:
     Strictly enforces 320x240 screen boundary constraints.
     """
 
-    def __init__(self, storage_path: str = "waypoints.json", db_path: Optional[str] = None, async_search: bool = False, live_sensors=None, live_declination=None, recorder=None):
+    def __init__(self, storage_path: str = "waypoints.json", db_path: Optional[str] = None, async_search: bool = False, live_sensors=None, live_declination=None, recorder=None, handheld=False, global_db=None, live_start=False):
         self.recorder = recorder
         self.last_ai_message = None
+        self.last_fix = None
+        self.maps_sample = None
+        self.heading_step = 15
         self.ai_record_session = None
-        self.current_screen = Screen.HOME
+        self.current_screen = Screen.ASSISTANT_INFO if handheld else Screen.HOME
+        self.session = DeviceSession()
+        self.session.start()
         self.running = True
         self.ai = ChatWorker()
         self.ai_input = ""
@@ -585,7 +621,8 @@ class SURVIVEXApp:
         self.ai_snapshot = None
 
         # Explicit Sensor Mode (Stage 2.5)
-        self.sensor_mode = nav.SensorMode.SIMULATED
+        self.live_start = live_start
+        self.sensor_mode = nav.SensorMode.LIVE_GNSS if live_start else nav.SensorMode.SIMULATED
         self.live_sensors = live_sensors
         self.live_declination = live_declination
 
@@ -632,7 +669,7 @@ class SURVIVEXApp:
             ("Camp Muir", 46.835500, -121.732000, 3070.0, "High shelter"),
             ("Paradise Lodge", 46.786500, -121.735000, 1600.0, "Trailhead"),
         ]
-        if not self.waypoint_mgr.storage_path.exists() and not self.waypoint_mgr.load_error:
+        if not live_start and not self.waypoint_mgr.storage_path.exists() and not self.waypoint_mgr.load_error:
             for name, lat, lon, altitude, description in demo_points:
                 self.waypoint_mgr.add_waypoint(name, lat, lon, altitude, description,
                                                source=nav.SensorMode.SIMULATED.value)
@@ -644,6 +681,10 @@ class SURVIVEXApp:
         # Stage 3: Offline Places Database & Assistance Discovery
         selected_db = db_path or (plc.REAL_DB_FILE if Path(plc.REAL_DB_FILE).exists() else plc.DB_FILE_DEFAULT)
         self.places_db = plc.PlacesDatabase(selected_db, read_only=True)
+        self.global_path = Path(global_db) if global_db is not None else None
+        self.world_db = self.world_identity = None
+        self.world_status = ("Worldwide + regional" if self.global_path and self.global_path.is_file()
+                             else "World index missing" if self.global_path else "Regional places")
         self.coverage_metadata = self.places_db.get_coverage_metadata()
         self.search_executor = ThreadPoolExecutor(max_workers=1) if async_search else None
         self.worker_places_db = None
@@ -672,6 +713,9 @@ class SURVIVEXApp:
         self.nearby_radius = None
         self.places_query = ""
         self.places_categories: List[Optional[str]] = [None] + list(plc.CANONICAL_CATEGORIES)
+        if handheld:
+            supported = {r[0] for r in self.places_db.conn.execute("SELECT DISTINCT category FROM places")}
+            self.places_categories = [None] + [cat for cat in plc.CANONICAL_CATEGORIES if cat in supported]
         self.places_selected_cat_idx = 0
         self.places_search_field = 0  # 0: Query, 1: Category, 2: Name Search, 3: Nearby Search, 4: Back
         self.places_results: List[plc.Place] = []
@@ -682,6 +726,7 @@ class SURVIVEXApp:
         self.places_search_performed = False
 
         # Menu navigation indices
+        self.handheld = Handheld(self, Action, Colors) if handheld else None
         self.home_menu_idx = 0
         self.home_menu_items = [
             ("1. Live Navigation", Screen.NAVIGATION),
@@ -722,7 +767,7 @@ class SURVIVEXApp:
         elif self.sensor_mode == nav.SensorMode.MANUAL:
             self.sensor_mode = nav.SensorMode.LIVE_GNSS
         else:
-            self.sensor_mode = nav.SensorMode.SIMULATED
+            self.sensor_mode = nav.SensorMode.MANUAL if self.live_start else nav.SensorMode.SIMULATED
         self.set_notification(f"Sensor Mode: {self.sensor_mode.value}")
 
     def set_manual_coordinates(self, lat: float, lon: float, alt: Optional[float] = None) -> bool:
@@ -813,13 +858,13 @@ class SURVIVEXApp:
             return True
 
     def execute_places_name_search(self, state=None) -> None:
-        if self.recorder:
+        if self.recorder and not self.recorder.closed:
             self.recorder.emit('search', 'user', query=self.places_query[:128],
                                category=self.places_categories[self.places_selected_cat_idx])
         self.start_places_search(None, state)
 
     def execute_places_nearby_search(self, radius_km=50.0, state=None) -> None:
-        if self.recorder:
+        if self.recorder and not self.recorder.closed:
             self.recorder.emit('search', 'user', radius_km=radius_km,
                                category=self.places_categories[self.places_selected_cat_idx])
         self.start_places_search(radius_km, state)
@@ -847,9 +892,36 @@ class SURVIVEXApp:
             self.close_worker_places()
             self.worker_places_db = plc.PlacesDatabase(path, read_only=True)
             self.worker_places_identity = identity
-        return self.query_places(self.worker_places_db, *request)
+        return self.search_catalogs(self.worker_places_db, *request)
+
+    def search_catalogs(self, db, query, category, reference, radius, waypoints=()):
+        regional, coverage, outcome = self.query_places(db, query, category, reference, radius)
+        if radius is not None or self.global_path is None or category not in (None, "settlement"):
+            return regional, coverage, outcome
+        status = "Worldwide + regional"
+        matches = []
+        try:
+            stat = self.global_path.stat()
+            identity = (self.global_path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            if self.world_identity != identity:
+                if self.world_db is not None:
+                    self.world_db.close()
+                self.world_db = None
+                self.world_identity = None
+                self.world_db = world.Gazetteer(self.global_path)
+                self.world_identity = identity
+            matches = self.world_db.search(query, settlements=category == "settlement")
+        except FileNotFoundError:
+            status = "World index missing"
+        except (OSError, ValueError, sqlite3.Error):
+            status = "World index unreadable"
+        results = world.merge_results(world.saved_matches(waypoints, query), regional, matches)
+        return results, coverage, "Matches" if results else "No matching offline entry", status
 
     def close_worker_places(self):
+        if self.world_db is not None:
+            self.world_db.close()
+            self.world_db = self.world_identity = None
         if self.worker_places_db is not None:
             self.worker_places_db.close()
             self.worker_places_db = None
@@ -866,18 +938,22 @@ class SURVIVEXApp:
         self.places_results_idx = 0
         self.current_screen = Screen.PLACES_RESULTS
         request = (self.places_query, self.places_categories[self.places_selected_cat_idx], reference, radius)
+        if radius is None and self.global_path and request[1] is None:
+            request += (self.waypoint_mgr.list_waypoints(),)
         if self.search_executor:
             self.search_pending = (self.search_generation, request)
             self.search_busy = True
             self.poll_search()
         else:
-            self.apply_search_result(self.query_places(self.places_db, *request))
+            self.apply_search_result(self.search_catalogs(self.places_db, *request))
 
     def apply_search_result(self, result):
-        self.places_results, self.places_coverage, self.places_outcome = result
+        self.places_results, self.places_coverage, self.places_outcome = result[:3]
+        if len(result) == 4:
+            self.world_status = result[3]
         self.places_is_outside_coverage = self.places_coverage == "OUTSIDE COVERAGE"
         self.search_busy = False
-        label = "TEST DATA" if any(p.is_test_data for p in self.places_results) else "OSM / unverified"
+        label = "TEST DATA" if any(p.is_test_data for p in self.places_results) else "Offline places"
         self.set_notification(f"{len(self.places_results)} results | {label}")
 
     def poll_search(self):
@@ -902,6 +978,10 @@ class SURVIVEXApp:
         return changed
 
     def close(self):
+        self.session.shutdown()
+        if self.handheld:
+            self.handheld.writer.shutdown(wait=True)
+            self.handheld.poll_write()
         self.ai.close()
         if self.recorder:
             self.record_state()
@@ -909,7 +989,10 @@ class SURVIVEXApp:
         if self.search_executor:
             self.search_executor.submit(self.close_worker_places).result()
             self.search_executor.shutdown(wait=True, cancel_futures=True)
+        else:
+            self.close_worker_places()
         self.places_db.close()
+        self.session.stopped()
 
     def get_current_gps(self) -> nav.GPSReading:
         if self.sensor_mode == nav.SensorMode.SIMULATED:
@@ -977,8 +1060,9 @@ class SURVIVEXApp:
             if messages and messages[-1] is not self.last_ai_message:
                 self.last_ai_message = messages[-1]
                 role, text = messages[-1]
-                if role == 'AI':
-                    recorder.emit('ai_response', 'AI unverified', text=text[:8192])
+                if role in ('AI', 'CDC reference'):
+                    actor = 'AI unverified' if role == 'AI' else 'CDC reference'
+                    recorder.emit('ai_response', actor, text=text[:8192])
                     self.ai_record_session = None
 
     def tick(self, current_time: Optional[float] = None) -> bool:
@@ -999,6 +1083,15 @@ class SURVIVEXApp:
             self.refresh_places_results(self.navigation_state())
             state_changed = state_changed or previous_generation != self.search_generation
 
+        if self.handheld and (self.current_screen == Screen.NAVIGATION or self.sensor_mode == nav.SensorMode.LIVE_GNSS):
+            state = self.navigation_state()
+            gps = state.gps
+            displayed_heading = self.handheld.update_heading(state)
+            sample = (state.position_status, gps.lat, gps.lon, gps.accuracy_m, displayed_heading, gps.fix_quality)
+            state_changed |= self.current_screen == Screen.NAVIGATION and self.maps_sample != sample
+            self.maps_sample = sample
+            if state.has_position and self.sensor_mode == nav.SensorMode.LIVE_GNSS:
+                self.last_fix = gps.lat, gps.lon
         if self.sensor_mode == nav.SensorMode.LIVE_GNSS and self.start_position is None:
             self.capture_start()
         if self.sim_has_fix and not self.sim_stale_mode:
@@ -1007,6 +1100,11 @@ class SURVIVEXApp:
 
         if self.recorder:
             self.record_state()
+        if self.handheld:
+            state_changed = self.handheld.poll_write() or state_changed
+        if self.handheld and self.handheld.new_pending and not self.recorder.worker.is_alive():
+            self.handheld.record()
+            state_changed=True
         curr_sec = int(now)
         if curr_sec != self.last_clock_sec:
             self.last_clock_sec = curr_sec
@@ -1014,14 +1112,21 @@ class SURVIVEXApp:
 
         return state_changed
 
-    def handle_action(self, action: Action, char: Optional[str] = None) -> None:
+    def handle_action(self, action: Action, char: InputPayload = None) -> None:
         """Processes discrete joystick/keyboard input."""
         try:
+            if action == Action.TOUCH:
+                if self.handheld and isinstance(char, tuple) and len(char) == 3:
+                    self.handheld.contact(*char)
+                return
             before = self.current_screen
             if self.recorder and self.ai_record_session and before == Screen.ASSISTANT_INFO:
                 self.record_state()
-            self._handle_action(action, char)
-            if self.recorder and self.current_screen != before:
+            if self.handheld:
+                self.handheld.key(action,char)
+            else:
+                self._handle_action(action, char)
+            if self.recorder and not self.recorder.closed and self.current_screen != before:
                 self.recorder.emit('screen', 'user', action=action.name,
                                    previous=before.name, screen=self.current_screen.name)
             if self.recorder and action in (Action.SELECT, Action.TOGGLE_MODE):
@@ -1043,11 +1148,11 @@ class SURVIVEXApp:
 
         # Global sensor simulation controls
         if action == Action.SIM_ROTATE_LEFT:
-            self.sim_mag_heading = (self.sim_mag_heading - 15.0) % 360.0
+            self.sim_mag_heading = (self.sim_mag_heading - self.heading_step) % 360.0
             self.set_notification(f"Heading rotated to {self.sim_mag_heading:.0f}° Mag (SIM)")
             return
         elif action == Action.SIM_ROTATE_RIGHT:
-            self.sim_mag_heading = (self.sim_mag_heading + 15.0) % 360.0
+            self.sim_mag_heading = (self.sim_mag_heading + self.heading_step) % 360.0
             self.set_notification(f"Heading rotated to {self.sim_mag_heading:.0f}° Mag (SIM)")
             return
         elif action in (Action.SIM_MOVE_NORTH, Action.SIM_MOVE_SOUTH, Action.SIM_MOVE_EAST, Action.SIM_MOVE_WEST):
@@ -1117,7 +1222,7 @@ class SURVIVEXApp:
                 self.current_screen = Screen.HOME
             elif action == Action.SELECT:
                 if self.waypoints_idx == 0:
-                    if self.recorder:
+                    if self.recorder and not self.recorder.closed:
                         self.recorder.emit('request', 'user', command='Save current waypoint')
                     # Save current position
                     name = f"WP_{time.strftime('%H%M%S')}"
@@ -1130,7 +1235,7 @@ class SURVIVEXApp:
                                                         "Saved via UI", source=self.sensor_mode.value)
                     self.set_notification(f"Saved {wp.display_name}")
                 elif self.waypoints_idx == 1:
-                    if self.recorder:
+                    if self.recorder and not self.recorder.closed:
                         self.recorder.emit('request', 'user', command='Return to start')
                     start = self.start_position
                     if start is None or not self.navigation_state().has_position:
@@ -1326,6 +1431,8 @@ class SURVIVEXApp:
                     if self.ai_input.strip() == '/reset':
                         self.ai.clear(); self.ai_input = ''; self.ai_scroll = 0
                     elif self.ai.submit(self.ai_input):
+                        if self.recorder and not self.recorder.closed:
+                            self.recorder.emit('request','user',command='AI question')
                         self.ai_record_session = None
                         if (self.recorder and self.recorder.ai and not self.recorder.closed
                                 and not self.ai_input.strip().startswith('/forget ')):
@@ -1450,6 +1557,12 @@ class SURVIVEXApp:
                 if self.place_details_btn_idx in (0, 1) and self.selected_place:
                     place = self.selected_place
                     activate = self.place_details_btn_idx == 0
+                    if place.catalog == "saved":
+                        if activate:
+                            self.waypoint_mgr.select_active_waypoint(place.saved_name)
+                            self.current_screen = Screen.NAVIGATION
+                        self.set_notification(f"Saved location: {place.saved_name}")
+                        return
                     wp = self.waypoint_mgr.add_waypoint(
                         place.name, place.lat, place.lon, description=place.category,
                         source=place.source, place_id=place.id, activate=activate,
@@ -1467,10 +1580,15 @@ class SURVIVEXApp:
 
     def render(self, display: DisplayAdapter) -> None:
         """Draws the current screen state into the 320x240 display adapter."""
-        display.clear(Colors.BG)
+        display.clear((0, 0, 0) if self.handheld else Colors.BG)
         state = self.navigation_state()
         gps = state.gps
         now = time.time()
+
+        if self.handheld:
+            self.handheld.render(display,state)
+            display.present()
+            return
 
         # Universal Header Bar (Y: 0..22)
         self._render_header(display, gps, now, state.position_status)
@@ -2098,6 +2216,10 @@ class SURVIVEXApp:
              "ODbL 1.0 | openstreetmap.org/copyright" if p.osm_id else "Fixture use only",
              (p.metadata or {}).get("coordinate_method", "")],
         ]
+        if p.catalog == "global":
+            pages[-1] = [f"GeoNames #{p.id}", "GeoNames CC BY 4.0", p.region_id]
+        elif p.catalog == "saved":
+            pages[-1] = ["Saved waypoint", p.source, p.saved_name]
         self.detail_page = min(self.detail_page, len(pages) - 1)
         for index, line in enumerate(pages[self.detail_page]):
             display.draw_text(12, 49 + index * 14, display.fit_text(line, 292, "small"),
@@ -2655,7 +2777,7 @@ def run_app_demo(scale: int = 3, step_delay: float = 0.5) -> None:
 # 7. Main Interactive Application Loop
 # ==============================================================================
 
-def run_interactive(scale: int = 3, db_path=None, recorder=None) -> None:
+def run_interactive(scale: int = 3, db_path=None, recorder=None, waypoints="waypoints.json", global_db=world.DEFAULT_DB, simulate=False, gnss_port=None) -> None:
     """Runs live graphical Pygame simulator on macOS."""
     if pygame is None:
         print("\n[ERROR] Pygame is required for the macOS desktop simulator.")
@@ -2664,12 +2786,24 @@ def run_interactive(scale: int = 3, db_path=None, recorder=None) -> None:
         sys.exit(1)
 
     display = PygameDisplayAdapter(scale=scale)
-    app = SURVIVEXApp(db_path=db_path, async_search=True, recorder=recorder)
+    from hardware_sensors import LiveSensors, NMEAReader
+    sensors = LiveSensors()
+    reader = NMEAReader(sensors, gnss_port, 9600) if not simulate else None
+    app = SURVIVEXApp(storage_path=waypoints, db_path=db_path, async_search=True, recorder=recorder, handheld=True, global_db=global_db, live_sensors=sensors, live_start=not simulate)
+    if simulate:
+        app.sim_lat, app.sim_lon = 12.9716, 77.5946
+        app.declination_deg = app.sim_mag_heading = 0.0
+        app.sim_alt = None
+        app.heading_step = 1
+        app.session_starts.clear()
+        app.capture_start()
+    if reader:
+        reader.start()
     input_adapter = PygameInputAdapter(app_ref=app)
     clock = pygame.time.Clock()
 
     print(f"\n[SURVIVE-X] Graphical 320x240 Simulator running (Window: {320*scale}x{240*scale}).")
-    print("Controls: Arrow keys / Enter / Esc for menus; WASD for GPS; H/L for Heading; M=Mode; G=Fix; T=Stale; Q=Quit.\n")
+    print("Controls: Click to tap, drag to scroll, or use arrows / Enter / Esc; WASD for GPS; H/L for Heading; M=Mode; G=Fix; T=Stale; Q=Quit.\n")
 
     try:
         dirty = True
@@ -2692,6 +2826,8 @@ def run_interactive(scale: int = 3, db_path=None, recorder=None) -> None:
     except (KeyboardInterrupt, SystemExit):
         app.running = False
     finally:
+        if reader:
+            reader.close()
         app.close()
         display.close()
         print("\nExited SURVIVE-X Graphical Simulator. Stay safe!\n")
@@ -2704,6 +2840,10 @@ def main():
     parser.add_argument("--scale", type=int, default=3, choices=[1, 2, 3, 4], help="Window scale factor (default: 3 = 960x720)")
     parser.add_argument("--delay", type=float, default=0.5, help="Step delay for demonstration (default: 0.5s)")
     parser.add_argument("--db", help="Offline SQLite places database")
+    parser.add_argument("--waypoints", default="waypoints.json", help="Local waypoint store for interactive use")
+    parser.add_argument("--global-db", default=os.environ.get("SURVIVEX_GLOBAL_DB", world.DEFAULT_DB), help="Read-only GeoNames database")
+    parser.add_argument("--simulate-gps", action="store_true", help="Developer Bengaluru GPS and compass simulator")
+    parser.add_argument("--gnss-port", help="Configured local NMEA serial device")
     journey.add_options(parser)
     args = parser.parse_args()
 
@@ -2715,7 +2855,7 @@ def main():
         run_app_demo(scale=args.scale, step_delay=args.delay)
         sys.exit(0)
 
-    run_interactive(scale=args.scale, db_path=args.db, recorder=journey.configured(args))
+    run_interactive(scale=args.scale, db_path=args.db, recorder=journey.configured(args), waypoints=args.waypoints, global_db=args.global_db, simulate=args.simulate_gps, gnss_port=args.gnss_port)
 
 
 if __name__ == "__main__":

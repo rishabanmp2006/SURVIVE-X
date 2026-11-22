@@ -1248,3 +1248,164 @@ are `.venv/bin/python wokwi/tests/check.py`, `check_chat.py`, `check_delta.py`
 and `check_bridge.py` under `wokwi/tests/`. Receiver compilation requires a C++
 compiler and ArduinoJson headers. Set `ARDUINOJSON_SRC` to their `src` directory
 if they are not installed in `~/Documents/Arduino/libraries/ArduinoJson/src`.
+
+### Stage 11 handheld simulator
+
+Run the following from the project directory to try the touch UI with private
+scratch waypoints. The bundled places database opens read-only. Use
+`--db places.db` for the synthetic Mount Rainier fixture near the simulated
+position, or select a regional database explicitly.
+
+```sh
+scratch=$(mktemp -d)
+.venv/bin/python app.py --scale 3 --db places.db --waypoints "$scratch/waypoints.json"
+```
+
+Click a tile, release on the same button to activate it, and drag vertically to
+scroll search results, saved locations or a conversation. Arrows move focus,
+Enter selects and Esc goes back. In chat, Up/Down scroll and Left/Right select
+controls. The paged keyboard has letters, numbers, symbols, Space, DEL and
+Done. A physical keyboard also works in an editor. Use `--scale 1` to check the
+native 320×240 layout.
+
+Navigate gives direct distance and bearing. The source and fix state remain
+visible, and the existing navigation engine decides when steering or arrival
+is valid. Sensors contains manual coordinates, simulation mode and saved
+locations. Find place offers only categories present in the selected database.
+Nearby help uses the current validated position. A database listing cannot
+confirm access or opening hours.
+
+Journey log starts recording after confirmation. The default store is
+`survivex-journeys.sqlite` beside the chosen waypoint file. A new journey
+preserves earlier journeys. The status screen shows the latest durable event
+and available space at the writer's last check. AI text requires separate
+command-line consent. The AI screen uses the existing local model settings
+above. Clear asks for confirmation.
+
+Use `.venv/bin/python -m unittest test_stage11` for the simulated touch and
+Bridge tests. Wokwi's ESP32-S3 surrogate still supports its joystick replay.
+For the handheld layout on a connected POSIX serial surrogate, add
+`--touch-ui` to `wokwi/serial_bridge.py` with `--port`, `--waypoints` and
+optionally `--db`. Use the Mac window for mouse touch and the receiver for
+joystick actions. The surrogate circuit has no simulated touch controller.
+Physical integration details are in [the UNO Q hardware notes](STAGE6.md).
+
+### Stage 11.2 worldwide offline search
+
+The handheld Find Place screen searches installed GeoNames data alongside
+regional places and saved waypoints. Use a qualified name such as
+`Paris, Texas, USA` to distinguish destinations. Nearby Help uses regional
+POIs. [Dataset, Mac launch, benchmarks and UNO Q installation](WORLD_PLACES.md)
+
+### Stage 12 device sessions
+
+Launch `.venv/bin/python app.py` for live positioning. Maps waits for validated
+NMEA observations. Linux retries a unique u-blox device under
+`/dev/serial/by-id`. On Mac or with another receiver, pass its serial device
+with `--gnss-port` (9600 baud on desktop). UNO Q also accepts `--gnss-baud`.
+Maps shows fix source, available quality and accuracy, and historical coordinates
+during loss. Swipe left from AI or tap Maps to open navigation. Find dest (Change with an active destination) searches installed
+places. Choose Navigate in the result, then use To start, Nearby or Save point from Maps. Guidance is
+straight-line. Fresh position supports distance and true bearing. Steering
+also requires fresh calibrated heading and a verified magnetic declination.
+
+For a developer session with disposable waypoint storage, run:
+
+```sh
+sx_test_dir=$(mktemp -d)
+.venv/bin/python app.py --simulate-gps --waypoints "$sx_test_dir/waypoints.json"
+```
+
+The simulator starts at Bengaluru (12.9716, 77.5946). H/L rotate a degree,
+W/A/S/D move, C toggles compass, G toggles fix and T toggles staleness.
+Simulator input belongs to the simulated sensor source.
+
+The graphical assistant reserves 128 output tokens per part by default, or 256 for explicitly detailed requests and longer lists, in a 1,024-token
+context. It checks the model template and tokenizer before each part, permits
+up to three parts per Send and applies a 120-second generation timeout per part.
+Only a length stop with confirmed exhaustion of the reserved output tokens triggers automatic continuation. A natural stop ends the request, even
+when Qwen overlooked part of the question. Continue asks for more using
+the original question and the full retained answer, subject to the tokenizer budget. Scroll to review prior answers.
+Cancel terminates active generation. The standalone CLI has its own 128-token
+default and timeout and lacks the graphical server's structured stop reasons.
+
+In Journey, confirm Auto-start to remember recording consent beside the
+selected waypoint file. This applies at the next startup. Start recording
+begins the current session. Stop ends it. Switch Auto-start off to revoke
+future startup consent. CLI equivalents are `--enable-auto-record` and
+`--disable-auto-record`. Private AI text requires separate `--record-ai`
+consent each launch. Without it the recorder retains question metadata only.
+Movement checkpoints use a 50 m minimum displacement and both fixes'
+uncertainties. The default movement cooldown is 30 seconds and the maximum
+idle gap is 300 seconds. Adjust with `--checkpoint` and `--max-checkpoint-gap`.
+Sensor transitions, destination changes and user actions are recorded separately.
+
+Hold F12 for two seconds and release, or hold and release the session control in
+Sensors details, to end the application. Orderly exit stops AI and attempts
+a bounded recorder flush. A recovered session missing its end has unknown
+termination. An unpowered UNO Q requires external hardware to switch a protected,
+regulated battery supply back on. Software alone cannot wake it from an arbitrary
+GPIO. JBTN1 held for at least five seconds reboots Linux while board power stays
+on. Applying power starts the board. Compass IC identity, mounting, calibration,
+tilt response, battery control and physical deployment await hardware testing.
+[Arduino UNO Q datasheet, §11.5](https://docs.arduino.cc/resources/datasheets/ABX00162-ABX00173-datasheet.pdf)
+
+Reproduce the storage comparison using temporary synthetic journeys:
+
+```sh
+sx_bench_dir=$(mktemp -d)
+git show addd59b:journey.py > "$sx_bench_dir/baseline.py"
+.venv/bin/python benchmark_journey.py "$sx_bench_dir/baseline.py"
+```
+
+The benchmark checks every event hash and exported head for both versions.
+It feeds observations every ten seconds, simulates walking at about 1 m/s,
+keeps fixes for the first fifteen minutes of each outage hour and changes
+the destination every minute in the destination workload.
+
+For basic drinking-water sourcing questions, the worker checks model wording against a bundled reference. If Qwen deviates, the UI identifies the withheld reply and displays the reference with its own attribution. [CDC emergency drinking-water guidance](https://www.cdc.gov/water-emergency/about/index.html)
+
+### Stage 13 continuous trek
+
+Run `.venv/bin/python test_stage13.py` from the project directory on Mac with
+the installed world index, GGUF, llama-server, Node and Chrome. The command
+uses a temporary waypoint file, regional store, consent marker, synthetic
+journey database and browser profile. No downloads are needed.
+
+The scenario uses native-size software rendering and simulated touch to search
+for Tumakuru from Bengaluru. It checks the rendered arrow through turns, walks
+two segments separated by a lost fix, then submits an offline question through
+GET HELP and returns to Maps during inference. After Qwen exits, the test
+interrupts the application process with the recorder active, exports its
+committed evidence and imports the same file into offline Chrome. The dashboard
+checks both route segments, the timeline, destination and missing end marker.
+Sensor events are scripted. Model wording, timing and session IDs vary by run.
+The unittest version substitutes a deterministic chat worker.
+
+The Journey tab contains recording controls and saved places. The Device tab
+opens diagnostics, manual coordinates and sensor settings. In Maps, sub-degree
+jitter is held within a one-degree display band. Larger turns update directly;
+validity, absolute bearing, evidence and distance use the original observations.
+The distance notice at 1,000 km is informational. Guidance supplies no walking
+route or travel-time estimate. Raw GGA lacks metre uncertainty, so a valid
+live fix alone can still leave directional steering unavailable.
+
+### Stage 13.5 swipe controls
+
+Handheld sessions open on AI. Swipe left through Maps, Journey and Device.
+Swipe right to return. Start on the title or a non-interactive area. A horizontal
+release must travel at least 48 logical pixels and twice the vertical distance.
+Buttons, the answer pane, editors, result lists and secondary pages retain
+their existing gestures. Pages stop at either end. Tap any top tab for direct
+access. With a joystick or keyboard, move focus and select the tab. Up and
+Down scroll AI history. Page changes need no animation frames.
+
+Journey → History reads the four most recent local recording sessions. It
+shows stored event counts and does not start recording or verify evidence.
+Use the existing export and rescue dashboard for integrity verification.
+
+The native [welcome](docs/stage13-5/welcome.png), [AI reply](docs/stage13-5/assistant.png),
+[Maps](docs/stage13-5/navigation.png), [Journey](docs/stage13-5/journey.png)
+and [Device](docs/stage13-5/device.png) captures use isolated demo data.
+Reproduce them with
+`SURVIVEX_SCREENSHOTS=docs/stage13-5 .venv/bin/python test_stage13.py`.

@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import uuid
+from navigation import haversine_distance_m
 
 APP_ID = 0x53584A31
 ZERO = '0' * 64
@@ -116,7 +117,7 @@ def database(path, origin=None, delete=False):
 
 
 class Recorder:
-    def __init__(self, path, interval=30, ai=False, *, origin=DEVICE, clock=time.time, session=None, resumed=False):
+    def __init__(self, path, interval=30, ai=False, *, origin=DEVICE, clock=time.time, session=None, resumed=False, max_gap=300):
         if not 1 <= interval <= 3600:
             raise ValueError('Checkpoint interval must be 1–3600 seconds')
         self.path, self.interval, self.ai = Path(path), interval, ai
@@ -125,12 +126,19 @@ class Recorder:
         self.error = ''
         self.degraded = ''
         self.losses = {}
+        self.storage_free_bytes = None
+        self.last_committed_at = None
         self.ready = False
         self.closed = False
         self.pending = queue.Queue(256)
         self.finished = threading.Event()
         self.sensor = self.destination = self.mode = None
+        self.max_gap = max(interval, max_gap)
+        self.automatic = False
+        self.last_point = None
         self.last_sample = -math.inf
+        self.committed_sample = -math.inf
+        self.retry_checkpoint = False
         self.worker = threading.Thread(target=self._write, name='journey-writer', daemon=True)
         if not resumed:
             self.emit('startup', 'device', scope='application')
@@ -149,6 +157,7 @@ class Recorder:
                 routine = next((v for v in self.pending.queue if v[1] in ('position', 'checkpoint')), None)
                 if kind not in ('position', 'checkpoint') and routine is not None:
                     self.pending.queue.remove(routine)
+                    self.retry_checkpoint = True
                     lost = routine[1]
                 else:
                     lost = kind
@@ -178,15 +187,25 @@ class Recorder:
             self.emit('destination', 'device', name=dest[0] if dest else None,
                       coordinates=list(dest[1:3]) if dest else None, source=dest[3] if dest else None)
             self.destination = dest
-        if changed or mono - self.last_sample >= self.interval:
-            self.last_sample = mono
+        elapsed = mono - self.last_sample
+        moved = False
+        if state.has_position and self.last_point and elapsed >= self.interval:
+            lat, lon, accuracy = self.last_point
+            moved = haversine_distance_m(lat, lon, gps.lat, gps.lon) >= max(50, accuracy + (gps.accuracy_m or 25))
+        # An in-flight sample covers its deadline until committed or shed.
+        heartbeat_due = mono - max(self.committed_sample, self.last_sample) >= self.max_gap
+        if changed or moved or heartbeat_due or self.retry_checkpoint:
             if state.has_position:
-                self.emit('position', 'observation', source=mode, lat=gps.lat, lon=gps.lon,
+                accepted = self.emit('position', 'observation', source=mode, lat=gps.lat, lon=gps.lon, _sample_mono=mono,
                           sample_time=gps.timestamp, receiver_utc=gps.receiver_utc,
                           quality=gps.fix_quality, accuracy_m=gps.accuracy_m, hdop=gps.hdop,
                           satellites=gps.satellites)
             else:
-                self.emit('checkpoint', 'observation', source=mode, valid=False)
+                accepted = self.emit('checkpoint', 'observation', source=mode, valid=False, _sample_mono=mono)
+            if accepted:
+                self.retry_checkpoint = False
+                self.last_sample = mono
+                self.last_point = (gps.lat, gps.lon, gps.accuracy_m or 25) if state.has_position else None
 
     def _write(self):
         try:
@@ -205,7 +224,8 @@ class Recorder:
                         batch = []
                     while len(batch) < 64 and not self.pending.empty():
                         batch.append(self.pending.get_nowait())
-                    if shutil.disk_usage(self.path.parent).free < RESERVE:
+                    self.storage_free_bytes = shutil.disk_usage(self.path.parent).free
+                    if self.storage_free_bytes < RESERVE:
                         self.error = 'Low disk space'
                         batch = []  # Use the reserve only for the terminal error marker.
                     with self.pending.mutex:
@@ -214,8 +234,13 @@ class Recorder:
                         batch.append((self.clock(), 'logging_error', 'device', {'reason': 'Events dropped', 'counts': current_losses}))
                     if self.error:
                         batch.append((self.clock(), 'logging_error', 'device', {'reason': self.error}))
+                    if not batch:
+                        continue
+                    committed = self.committed_sample
                     with db:
                         for observed, kind, actor, data in batch:
+                            if kind in ('position','checkpoint'):
+                                committed = data.pop('_sample_mono', committed)
                             seq += 1
                             record = encode(dict(id=self.id, origin=self.origin, seq=seq, observed=observed,
                                                  kind=kind, actor=actor, data=data))
@@ -225,6 +250,9 @@ class Recorder:
                             previous = digest(previous, record)
                             db.execute('insert into events values(?,?,?,?)', (self.id, seq, record, previous))
                         db.execute('update journeys set n=?,head=? where id=?', (seq, previous, self.id))
+                    self.committed_sample = committed
+                    if batch:
+                        self.last_committed_at = batch[-1][0]
                     reported = current_losses
                     if self.error:
                         break
@@ -241,7 +269,8 @@ class Recorder:
             self.finished.set()
 
     def close(self):
-        self.emit('shutdown', 'device', scope='application')
+        if not self.closed:
+            self.emit('shutdown', 'device', scope='application')
         self.stop()
         self.worker.join(timeout=2)
         if self.worker.is_alive():
@@ -269,12 +298,44 @@ def add_options(parser):
     parser.add_argument('--record-journey', metavar='NEW_OR_EXISTING_JOURNEY_DB',
                         help='Enable local recording of positions, destinations, actions and searches')
     parser.add_argument('--record-ai', action='store_true', help='Also save private AI question and reply text')
+    parser.add_argument('--max-checkpoint-gap', type=int, default=None)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--enable-auto-record', action='store_true', help='Remember explicit journey consent for this waypoint directory')
+    group.add_argument('--disable-auto-record', action='store_true', help='Revoke remembered journey consent')
     parser.add_argument('--checkpoint', type=int, default=30, help='Position checkpoint seconds (1–3600)')
 
 
-def configured(args):
-    if args.record_journey:
-        return Recorder(args.record_journey, args.checkpoint, args.record_ai)
+def set_auto_record(folder, enabled):
+    consent = Path(folder) / ".survivex-auto-record"
+    if enabled:
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
+            tmp.write(b"positions and device activity v1\n")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, consent)
+    else:
+        consent.unlink(missing_ok=True)
+    return enabled
+
+
+def configured(args, *, origin=DEVICE):
+    gap = max(300,args.checkpoint) if args.max_checkpoint_gap is None else args.max_checkpoint_gap
+    if not 1 <= args.checkpoint <= gap <= 3600:
+        raise ValueError("Require 1 <= checkpoint <= max-checkpoint-gap <= 3600 seconds")
+    folder = Path(args.waypoints).resolve().parent
+    consent = folder / ".survivex-auto-record"
+    if args.enable_auto_record or args.disable_auto_record:
+        set_auto_record(folder, args.enable_auto_record)
+    try:
+        with consent.open('rb') as stream:
+            automatic = stream.read(64) == b"positions and device activity v1\n"
+    except FileNotFoundError:
+        automatic = False
+    if args.record_journey or automatic:
+        recorder = Recorder(args.record_journey or folder/"survivex-journeys.sqlite", args.checkpoint,
+                        args.record_ai, max_gap=gap, origin=origin)
+        recorder.automatic = automatic
+        return recorder
     return None
 
 
