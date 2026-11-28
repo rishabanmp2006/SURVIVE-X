@@ -31,12 +31,12 @@ if [ -z "$DEVICES" ]; then
     echo "To deploy manually over SSH / rsync instead:"
     echo "  rsync -avz --progress \\"
     echo "    --exclude '.git' --exclude '.venv' --exclude '*.gguf' --exclude 'places_world.db*' \\"
-    echo "    $PROJECT_ROOT/ arduino@10.172.110.68:$TARGET_DIR/"
+    echo "    $PROJECT_ROOT/ arduino@<UNO_Q_IP>:$TARGET_DIR/"
     exit 1
 fi
 
-# Select target device (defaults to verified target serial 1489185379 if present)
-DEFAULT_SERIAL="1489185379"
+# Select target device (defaults to environment or first connected device)
+DEFAULT_SERIAL="${SURVIVEX_ADB_SERIAL:-}"
 if [ -n "${1:-}" ]; then
     SELECTED_DEVICE="$1"
 elif echo "$DEVICES" | grep -q "^$DEFAULT_SERIAL$"; then

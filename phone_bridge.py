@@ -121,7 +121,10 @@ class PhoneBridge:
 
     def start(self, port=8443):
         bridge = self
-        page = Path(__file__).with_name('phone_share.html').read_bytes()
+        html_path = Path(__file__).resolve().parent / 'tools' / 'web' / 'phone_share.html'
+        if not html_path.exists():
+            html_path = Path(__file__).with_name('phone_share.html')
+        page = html_path.read_bytes()
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(self.cert,self.key)
         class Server(ThreadingHTTPServer):

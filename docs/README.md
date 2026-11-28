@@ -37,4 +37,4 @@ docs/
     └── STAGE_6_1_2_PHYSICAL_RESULTS.md  # Physical bench verification logs
 ```
 
-For quick access to individual documents, see the [Master Documentation Index](file:///Users/kavya/SURVIVE-X-QWEN-OPT/docs/INDEX.md).
+For quick access to individual documents, see the [Master Documentation Index](INDEX.md).

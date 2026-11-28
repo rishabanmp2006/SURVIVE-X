@@ -30,8 +30,8 @@ In addition to the utilities in `tools/`, core production hardware diagnostics r
 ### `diag_compass_60s.py`
 Executes an automated 60-second live magnetic sensor telemetry audit over the Arduino Router Bridge RPC:
 - Samples raw 3-axis magnetic vectors from the QMC5883P.
-- Computes effective sampling frequency (typically **~13.0 Hz** continuous).
-- Monitors for I2C communication errors, register saturation, and bus reconnect events.
+- Computes effective sampling frequency (measured at **13.01 Hz** in Stage 5.4.1 / 5.5.3).
+- Monitors for I2C communication errors, register saturation, and bus reconnect events (0 errors physically verified).
 - Validates fresh sample counters and ensures stale repeated vectors are rejected.
 
 ```bash
@@ -40,7 +40,7 @@ python diag_compass_60s.py
 
 ### `diag_graphical_frame.py`
 Audits the graphical RPC pipeline between the host application and STM32 display driver:
-- Measures round-trip latency for `HELLO`, `FULL` frame, and `DELTA` frame transactions.
+- Measures round-trip latency for `HELLO`, `FULL` frame (measured at 2,471.4 ms), and `DELTA` frame (measured at 175.5 ms).
 - Simulates high-rate user input during active display transmission.
 - Verifies transient `ERR:BUSY` recovery and fragment pacing.
 
@@ -52,7 +52,7 @@ python diag_graphical_frame.py
 Interactive 5-point affine touchscreen calibration utility:
 - Displays 5 crosshair targets on the 320×240 TFT (4 corners with 20px inset, plus screen center).
 - Computes optimal 6-parameter affine transformation matrix ($x_{screen} = A \cdot u + B \cdot v + C$, $y_{screen} = D \cdot u + E \cdot v + F$) using least-squares optimization.
-- Validates Root Mean Square Error (RMSE < 8.0 pixels) and rejects collinear or erratic touch points.
+- Validates Root Mean Square Error (physically verified **RMSE = 5.94 pixels** in Stage 6.1.2) and rejects collinear or erratic touch points.
 - Saves calibration parameters to `touch_cal.json`.
 
 ```bash
@@ -64,13 +64,13 @@ python touch_calibration.py
 ## 3. Benchmark Suites
 
 ### LLM Benchmark (`tools/benchmarks/benchmark.py`)
-Profiles the Qwen 2.5 0.5B model on ARM64 Linux across 4 phases:
+Profiles the Qwen3.5-0.8B Q4_K_M model on ARM64 Linux across 4 phases:
 - Thread scaling (2 vs. 4 threads) and context length (512 vs. 1024 vs. 2048).
 - Evaluation across 18 emergency survival scenarios (hypothermia, water purification, signaling, fracture splinting, orientation).
 - Output recorded to `tools/benchmarks/results.json`.
 
 ```bash
-python tools/benchmarks/benchmark.py --model models/qwen2.5-0.5b-instruct-q4_k_m.gguf
+python tools/benchmarks/benchmark.py --model models/Qwen3.5-0.8B-Q4_K_M.gguf
 ```
 
 ### GHOST Dead-Reckoning Benchmark (`tools/benchmarks/benchmark_ghost.py`)
