@@ -18,7 +18,12 @@ MAX_TRANSACTION_RECORDS = 130
 
 
 class BridgeLink:
-    def __init__(self, bridge_factory=None, clock=time.monotonic, calibrator=None, sensor_only=False):
+    def __init__(self, bridge_factory=None, clock=time.monotonic, calibrator=None, sensor_only=False, touch_points=None, ui_metrics=False):
+        self.ui_metrics = ui_metrics
+        self.touch_points = touch_points
+        if touch_points is not None:
+            from touch_calibration import transform
+            transform(touch_points, 0, 0)
         self.sensor_only = sensor_only
         self.compass_lock = threading.Lock()
         self.latest_compass = None
@@ -28,6 +33,8 @@ class BridgeLink:
         self.confirmed = False
         self.sensors = None
         self.clock = clock
+        self.max_input_delay_ms = 0
+        self.coalesced_compass = 0
         self.latest_telemetry = None
         self.bridge_factory = bridge_factory or self._official_bridge
         if calibrator is None:
@@ -57,6 +64,15 @@ class BridgeLink:
 
     def _event(self, kind, session, frame_id, action, seq):
         # RPC handler performs no nested Bridge calls and never blocks.
+        if kind == 'touchraw':
+            if self.touch_points is None or not isinstance(action,str):
+                return False
+            match = re.fullmatch(r'(down|move|up),([0-9]{1,4}),([0-9]{1,4})',action)
+            if not match or max(int(match[2]),int(match[3]))>4095:
+                return False
+            from touch_calibration import transform
+            x,y = transform(self.touch_points,int(match[2]),int(match[3]))
+            kind,action = 'touch',f'{match[1]},{x},{y}'
         max_action_len = 32 if kind in ('compass', 'resync') else 16
         if (kind not in ('ack', 'resync', 'action', 'touch', 'boot', 'compass') or not isinstance(session,str)
                 or len(session)>23 or type(frame_id) is not int or not 0 <= frame_id <= 0xffffffff
@@ -78,6 +94,8 @@ class BridgeLink:
                     return False
                 if seq <= self.compass_seq or (self.latest_compass and seq <= self.latest_compass[1]):
                     return False
+                if self.latest_compass:
+                    self.coalesced_compass += 1
                 self.latest_compass = session, seq, frame_id, axes, self.clock()
             return True
         try:
@@ -90,6 +108,10 @@ class BridgeLink:
 
     def _transmit_records(self, bridge, records, timeout=5.0):
         for r_idx, record in enumerate(records):
+            # A long display transaction must not age every subsequent compass echo.
+            if '"kind":"draw"' in record or '"kind":"frame_end"' in record:
+                record = re.sub(r'"t_ms":[0-9]+', lambda _: '"t_ms":'+str(int(self.clock()*1000)&0xffffffff),
+                                record, count=1)
             raw = record.encode('ascii')
             if len(raw) > MAX_RECORD_BYTES:
                 raise ValueError('record exceeds receiver buffer')
@@ -143,7 +165,7 @@ class BridgeLink:
                 self.events.put(('connected',))
                 while not self.stop.is_set():
                     now_t = time.monotonic()
-                    if self.sensor_only and (now_t - last_telemetry_poll >= 2.0):
+                    if (self.sensor_only or self.ui_metrics) and (now_t - last_telemetry_poll >= 2.0):
                         last_telemetry_poll = now_t
                         try:
                             t_res = bridge.call('sx_mag_telemetry', timeout=0.3)
@@ -204,6 +226,14 @@ class BridgeLink:
         self.touch_seq = 0
         self.touch_frame = None
         self.encoder = IncrementalEncoder('sx-' + uuid.uuid4().hex[:16])
+        self.encoder.touch_enabled = self.touch_points is not None
+        if self.touch_points is not None:
+            from touch_calibration import get_affine_coefficients
+            try:
+                self.encoder.touch_affine = get_affine_coefficients(self.touch_points)
+            except Exception:
+                self.encoder.touch_affine = None
+        self.encoder.local_arrow = True
         self.actions = ActionReceiver()
         self.active = True
         self.dirty = True
@@ -286,6 +316,8 @@ class BridgeLink:
                 self.latest_telemetry = event[1]
             elif kind == 'event' and self.encoder:
                 _, event_kind, session, frame_id, action, seq, received = event
+                if event_kind in ('touch','action'):
+                    self.max_input_delay_ms = max(self.max_input_delay_ms, round(1000*(self.clock()-received)))
                 if event_kind == 'ack' and session == self.encoder.session:
                     self.confirmed = True
                     self.encoder.acknowledge(frame_id)
@@ -314,7 +346,7 @@ class BridgeLink:
                     if phase=='down':
                         self.touch_frame=None
                         app.handheld.press=None
-                        if frame_id==self.encoder.acknowledged and not self.encoder.pending:
+                        if frame_id==self.encoder.acknowledged:
                             self.touch_frame=frame_id
                     # Press feedback may already be in flight at release.
                     if (self.clock()-received > .5 or not self.touch_frame or
@@ -376,7 +408,7 @@ class BridgeLink:
                 (self.encoder.baseline and now-self.last_contact>4)):
             self._clear_compass()
             self._new_session()
-        elif self.dirty and self.confirmed and not self.encoder.pending:
+        elif (self.dirty or (self.encoder.baseline and any(op[0]=='a' for op in self.encoder.baseline[1]) and now-self.last_send>=.4)) and self.confirmed and not self.encoder.pending:
             packets = self.encoder.frame(app,int(now*1000)&0xffffffff)
             if packets:
                 self._send(packets)

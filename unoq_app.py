@@ -39,8 +39,11 @@ def main():
     parser.add_argument('--database', default=str(Path(__file__).with_name('places.db')), help='Places database (default: places.db)')
     parser.add_argument('--navigation-only', action='store_true', help='Run without AI model or inference server')
     parser.add_argument('--terminal-diag', action='store_true', help='Run terminal diagnostic loop without graphical display bridge')
+    parser.add_argument('--ui-metrics', action='store_true', help='Print graphical runtime diagnostics every two seconds')
+    parser.add_argument('--touch-test', action='store_true', help='Run interactive touch verification loop and exit')
+    parser.add_argument('--touch-calibration', type=Path, help='Operator calibrated XPT2046 profile')
     parser.add_argument('--compass-calibration', type=Path, help='Explicit QMC5883P calibration JSON')
-    parser.add_argument('--waypoints',required=True)
+    parser.add_argument('--waypoints')
     parser.add_argument('--declination',type=float,help='verified local east-positive magnetic declination in degrees')
     parser.add_argument('--gnss-port',help='explicit GNSS NMEA serial device, if installed')
     parser.add_argument('--gnss-baud',type=int,default=9600)
@@ -55,6 +58,20 @@ def main():
     add_options(parser)
     journey.add_options(parser)
     args=parser.parse_args()
+    if args.touch_test:
+        from arduino.router_bridge import Bridge
+        from touch_calibration import run_touch_test
+        bridge = Bridge()
+        if not bridge.connect(timeout=2):
+            print("Router Bridge unavailable", file=sys.stderr)
+            return 1
+        try:
+            run_touch_test(bridge, args.touch_calibration)
+        finally:
+            bridge.disconnect()
+        return 0
+    if not args.check and not args.waypoints:
+        parser.error("the following arguments are required: --waypoints")
     if args.declination is not None and not -180 <= args.declination <= 180:
         parser.error("--declination must be finite and within ±180 degrees")
     if not (args.navigation_only or args.terminal_diag) and not (args.model and args.llama_server):
@@ -95,10 +112,6 @@ def main():
     from compass_calibration import CompassCalibrator
     from types import SimpleNamespace
     cal_file = args.compass_calibration
-    if not cal_file:
-        candidate = Path(__file__).with_name("compass_cal.json")
-        if candidate.is_file():
-            cal_file = candidate
     calibration = CompassCalibrator(cal_file)
     if args.compass_calibration and not calibration.is_calibrated:
         print("Compass calibration unavailable or invalid; steering suspended.", file=sys.stderr)
@@ -201,11 +214,18 @@ def main():
                     live_sensors=sensors,live_declination=args.declination,
                     ghost=GhostRuntime(Path(args.waypoints).parent, args.motion_fifo, args.ghost_limit),recorder=journey.configured(args),handheld=True,global_db=args.global_db,live_start=True)
     ui.sensor_mode=navigation.SensorMode.LIVE_GNSS
-    link=BridgeLink(calibrator=calibration)
+    import json
+    points = json.loads(args.touch_calibration.read_text()) if args.touch_calibration else None
+    link=BridgeLink(calibrator=calibration, touch_points=points, ui_metrics=args.ui_metrics)
     try:
+        next_metrics = 0
         last_error = None
         while running and ui.running:
             link.update(ui,ui.tick())
+            if args.ui_metrics and time.monotonic() >= next_metrics:
+                print("UI metrics", json.dumps(dict(mcu=link.get_magnetometer_telemetry(),
+                      compass_coalesced=link.coalesced_compass, input_queue_max_ms=link.max_input_delay_ms)), flush=True)
+                next_metrics = time.monotonic()+2
             if link.error != last_error:
                 if link.error:
                     print(f'Bridge: {link.error}',file=sys.stderr,flush=True)

@@ -210,3 +210,20 @@ chmod +x *.sh
    - The physical NEO-6M receiver remains unresponsive on bench hardware. The system automatically utilizes verified phone wireless GNSS via `SensorSources` deterministic source selection until physical GNSS hardware is serviced.
 3. **Local Field Distortion:**
    - Hard-iron parameters were measured on bench without high-current battery pack or metallic chassis shielding. Field recalibration may be necessary once final mechanical packaging is complete.
+
+## Follow-up verification, 28 November 2026
+
+The full Python discovery run passed 193 tests with local socket access enabled. The focused compass suites passed 20 tests. `node test_rescue.mjs` and `node test_browser_compass.mjs` passed, as did `deploy/unoq/check_assets.py` with a missing-model warning. Current firmware compiled using `arduino-cli compile --fqbn arduino:zephyr:unoq --build-path /tmp/sx54-current --libraries ~/.arduino-custom/libraries unoq_sketch` (147456 bytes flash, 63172 bytes RAM). These checks do not establish physical integration.
+
+The runtime now requires an explicit `--compass-calibration` path. Staging excludes waypoint state, rejects non-aarch64 targets and missing files, fails import preflight, and checks deployed manifest hashes. Staging and the integrity check have not been exercised against a UNO Q in this run. The earlier example using `--declination -1.5` is illustrative only and must be replaced with a verified local value. Omit the option when no verified value is available. The earlier suggested automatic service installation is optional and was not performed.
+
+Operator commands from the repository root, after connecting ADB and identifying the target serial:
+
+```sh
+./deploy/unoq/stage_navigation_adb.sh <UNO_Q_SERIAL>
+adb -s <UNO_Q_SERIAL> shell 'cp -n /home/arduino/SURVIVE-X/bench_compass_cal.json /home/arduino/SURVIVE-X/compass_cal.json'
+arduino-cli upload -p <UNO_Q_UPLOAD_PORT> --fqbn arduino:zephyr:unoq unoq_sketch
+adb -s <UNO_Q_SERIAL> shell 'cd /home/arduino/SURVIVE-X && python3 unoq_app.py --navigation-only --terminal-diag --waypoints waypoints.json --compass-calibration compass_cal.json'
+```
+
+Supply an existing real waypoint file and a verified east-positive `--declination` value when available. The upload command must use the port reported by `arduino-cli board list`. Sensor disconnection, recovery, heading orientation, live Router Bridge operation, GNSS fallback and safe steering still require physical verification. The bench calibration is preliminary, is specific to the tested mounting, and does not establish tilt compensation or quantitative accuracy.

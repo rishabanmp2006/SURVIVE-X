@@ -1600,6 +1600,12 @@ class SURVIVEXApp:
         gps = state.gps
         now = time.time()
 
+        if getattr(display, "local_arrow", False) and state.compass:
+            # Never extend the visual lease past the live sensor freshness windows.
+            remaining = min(2.5, state.compass.timestamp + 3.0 - now,
+                            gps.timestamp + 5.0 - now)
+            display.arrow_ttl_ms = max(0, int(1000 * remaining))
+
         if self.handheld:
             self.handheld.render(display,state)
             display.present()

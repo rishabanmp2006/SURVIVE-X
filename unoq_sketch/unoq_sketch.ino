@@ -8,6 +8,7 @@
 // - Host Communication: Arduino_RouterBridge RPC (MessagePack over internal router)
 
 #include <Arduino.h>
+#include "dial_motion.h"
 #include <zephyr/kernel.h>
 #include <SPI.h>
 #include <Wire.h>
@@ -28,6 +29,18 @@ K_MUTEX_DEFINE(telemetryMutex);
 #define TFT_CS       10  // D10 (SPI2_NSS)
 #define TFT_DC        9  // D9 (Command/Data)
 #define TFT_RST       8  // D8 (Hardware Reset)
+
+// Touch Controller (XPT2046) SPI Backend Selection (Stage 6.1.1)
+// 1 = Software SPI (Default for demo build - dedicated wiring)
+// 0 = Hardware SPI (Shared SPI bus for future perfboard assembly)
+#ifndef TOUCH_USE_SOFT_SPI
+#define TOUCH_USE_SOFT_SPI 1
+#endif
+
+#define TOUCH_CS_PIN    6   // D6 (Dedicated Touch Chip Select, Active LOW)
+#define TOUCH_CLK_PIN   7   // D7 (Software SPI Clock)
+#define TOUCH_MOSI_PIN  A2  // A2 (Software SPI MOSI / T_DIN)
+#define TOUCH_MISO_PIN  A3  // A3 (Software SPI MISO / T_DO)
 
 #define JOY_X_PIN    A0  // Analog X-axis (ADC1_IN1)
 #define JOY_Y_PIN    A1  // Analog Y-axis (ADC1_IN2)
@@ -75,6 +88,7 @@ uint32_t currentFrameId = 0;
 uint32_t acknowledgedFrameId = 0;
 uint32_t eventSeq = 0;
 bool guiActive = false;
+bool touchEnabled=false;
 bool controlsEnabled = false; // Suppresses floating pin noise until explicitly configured
 
 // Frame Integrity & Validation State (Profile 3 CRC-32 & Chunk Accounting)
@@ -242,7 +256,7 @@ String acceptPart(int index, int count, String fragment) {
 // ---------------------------------------------------------------------------
 // Rasterizer: Polygon Scanline Fill for Navigation Arrow
 // ---------------------------------------------------------------------------
-void fillArrowPolygon(JsonArrayConst op) {
+void fillArrowPolygon(JsonArrayConst op, Adafruit_GFX &surface, int top) {
   int x[7], y[7], lo = 239, hi = 0;
   for (int i = 0; i < 7; ++i) {
     x[i] = op[i + 2][0];
@@ -260,7 +274,7 @@ void fillArrowPolygon(JsonArrayConst op) {
       cuts[pos] = cross;
     }
     for (int k = 1; k < count; k += 2) {
-      tft.drawFastHLine(cuts[k - 1], row, cuts[k] - cuts[k - 1] + 1, op[1].as<int>());
+      surface.drawFastHLine(cuts[k - 1], row-top, cuts[k] - cuts[k - 1] + 1, op[1].as<int>());
     }
   }
 }
@@ -268,42 +282,128 @@ void fillArrowPolygon(JsonArrayConst op) {
 // ---------------------------------------------------------------------------
 // Draw Primitive Dispatcher
 // ---------------------------------------------------------------------------
-bool renderPrimitive(const char *payload) {
-  JsonDocument doc;
-  if (deserializeJson(doc, payload)) return false;
-  JsonArrayConst op = doc.as<JsonArrayConst>();
-  if (op.isNull()) return false;
+char staged[MaxChunks][MaxPayload + 1];
+GFXcanvas16 band(320, 16);
+uint32_t maxRenderMs = 0, maxMagGapMs = 0;
+void pollMagnetometer();
+void pollInputs();
 
-  // Bundled draw primitives ["b", op1, op2, ...]
-  if (op[0] == "b" && op.size() >= 2) {
-    for (unsigned i = 1; i < op.size(); ++i) {
-      char child[MaxPayload + 1];
-      serializeJson(op[i], child, sizeof(child));
-      if (!renderPrimitive(child)) return false;
+GFXcanvas16 dial(81,81);
+bool animating=false;
+float shownAngle=0, targetAngle=0;
+uint16_t dialColor=0, dialBg=0;
+uint32_t arrowDeadline=0, lastStep=0, commitMillis=0, commitTick=0;
+
+enum ArrowDisappearReason {
+  ARROW_REASON_NONE = 0,
+  ARROW_REASON_LEASE_EXPIRED = 1,
+  ARROW_REASON_EXPLICIT_CLEAR = 2
+};
+uint32_t leaseExpirationCount = 0;
+uint32_t dialFramesRendered = 0;
+uint8_t lastArrowDisappearReason = ARROW_REASON_NONE;
+bool arrowPendingRenewal = false;
+uint32_t arrowPendingTtl = 0;
+
+// Touch calibration affine parameters for local instant feedback
+bool hasTouchCal = false;
+float calA0 = 0.0f, calA1 = 0.0f, calA2 = 0.0f;
+float calB0 = 0.0f, calB1 = 0.0f, calB2 = 0.0f;
+
+// Touch diagnostic counters
+uint32_t touchTotalSamples = 0;
+uint32_t touchDownCount = 0;
+uint32_t touchUpCount = 0;
+uint32_t touchShortTapCount = 0;
+int touchZMin = 4095;
+int touchZMax = 0;
+int touchLastRaw[3] = {0, 0, 0};
+
+void paintDial(bool valid) {
+  dial.fillScreen(dialBg);
+  dial.drawCircle(40,40,39,0x3188);
+  if (valid) {
+    float t=shownAngle*PI/180, sn=sin(t), cs=cos(t);
+    int x[4],y[4];
+    const int px[]={0,17,0,-17}, py[]={-34,20,11,20};
+    for(int i=0;i<4;i++) {
+      x[i]=40+lround(px[i]*cs-py[i]*sn);
+      y[i]=40+lround(px[i]*sn+py[i]*cs);
     }
+    dial.fillTriangle(x[0],y[0],x[1],y[1],x[2],y[2],dialColor);
+    dial.fillTriangle(x[0],y[0],x[2],y[2],x[3],y[3],dialColor);
+  }
+}
+
+void animateDial() {
+  uint32_t now = millis();
+  if (!animating || now - lastStep < 35) return; // ~28-30 FPS
+  bool fresh = dialFresh(arrowDeadline, now);
+  if (!fresh) {
+    animating = false;
+    ++leaseExpirationCount;
+    lastArrowDisappearReason = ARROW_REASON_LEASE_EXPIRED;
+    paintDial(false);
+    tft.drawRGBBitmap(219, 60, dial.getBuffer(), 81, 81);
+    return;
+  }
+  float diff = dialDifference(targetAngle, shownAngle);
+  if (fabsf(diff) < 0.1f) return;
+
+  // Proportional easing with shortest-arc stepping
+  float step = constrain(diff * 0.4f, -18.0f, 18.0f);
+  if (fabsf(step) < 0.5f && fabsf(diff) >= 0.1f) {
+    step = (diff > 0.0f) ? 0.5f : -0.5f;
+  }
+  shownAngle = fmodf(shownAngle + step + 360.0f, 360.0f);
+  paintDial(true);
+  tft.drawRGBBitmap(219, 60, dial.getBuffer(), 81, 81);
+  ++dialFramesRendered;
+  lastStep = now;
+}
+
+bool paint(JsonArrayConst op, Adafruit_GFX &surface, int top) {
+  if (op[0] == "b") {
+    for (unsigned i=1; i<op.size(); ++i)
+      if (!paint(op[i], surface, top)) return false;
     return true;
   }
-
+  if (op[0]=="a" && op.size()==5 && dial.getBuffer()) {
+    targetAngle=op[1].as<float>();
+    dialColor=op[2]; dialBg=op[3];
+    if (!animating) shownAngle=targetAngle;
+    int32_t remaining=int32_t(op[4].as<uint32_t>()-commitTick);
+    uint32_t ttl = constrain(remaining, 0, 3000);
+    arrowPendingTtl = ttl;
+    arrowPendingRenewal = true;
+    arrowDeadline = millis() + ttl;
+    animating = dialFresh(arrowDeadline, millis());
+    paintDial(animating);
+    if (&surface == &tft) tft.drawRGBBitmap(219,60,dial.getBuffer(),81,81);
+    else if (top<=140 && top+16>60) surface.drawRGBBitmap(219,60-top,dial.getBuffer(),81,81);
+    return true;
+  }
   // Rectangle ["r", x, y, w, h, fillColor, strokeColor]
   if (op[0] == "r" && op.size() == 7) {
     int x = op[1], y = op[2], w = op[3], h = op[4];
     if (w <= 0 || h <= 0 || x + w > 320 || y + h > 240) return false;
-    tft.fillRect(x, y, w, h, op[5].as<int>());
+    if (x<=259 && x+w>259 && y<=100 && y+h>100) animating=false;
+    surface.fillRect(x, y-top, w, h, op[5].as<int>());
     if (!op[6].isNull()) {
-      tft.drawRect(x, y, w, h, op[6].as<int>());
+      surface.drawRect(x, y-top, w, h, op[6].as<int>());
     }
     return true;
   }
 
   // Line ["l", x1, y1, x2, y2, color]
   if (op[0] == "l" && op.size() == 6) {
-    tft.drawLine(op[1], op[2], op[3], op[4], op[5].as<int>());
+    surface.drawLine(op[1], op[2].as<int>()-top, op[3], op[4].as<int>()-top, op[5].as<int>());
     return true;
   }
 
   // Navigation Arrow Polygon ["p", color, [x0,y0], [x1,y1], ...]
   if (op[0] == "p" && op.size() == 9) {
-    fillArrowPolygon(op);
+    fillArrowPolygon(op, surface, top);
     return true;
   }
 
@@ -312,10 +412,10 @@ bool renderPrimitive(const char *payload) {
     int x = op[1], y = op[2], sz = op[3];
     int color = op[4].as<int>();
     const char *textStr = op[5];
-    tft.setCursor(x, y);
-    tft.setTextSize(sz);
-    tft.setTextColor(color);
-    tft.print(textStr);
+    surface.setCursor(x, y-top);
+    surface.setTextSize(sz);
+    surface.setTextColor(color);
+    surface.print(textStr);
     return true;
   }
 
@@ -352,7 +452,25 @@ void processProtocolRecord(const char *buf) {
   }
 
   if (strcmp(kind, "hello") == 0) {
+    if (animating) {
+      paintDial(false);
+      tft.drawRGBBitmap(219,60,dial.getBuffer(),81,81);
+      animating=false;
+    }
+    touchEnabled = doc["body"]["touch"] | false;
     controlsEnabled = doc["body"]["controls"] | false;
+    if (doc["body"].containsKey("touch_cal")) {
+      JsonArrayConst cal = doc["body"]["touch_cal"];
+      if (cal.size() == 6) {
+        calA0 = cal[0].as<float>();
+        calA1 = cal[1].as<float>();
+        calA2 = cal[2].as<float>();
+        calB0 = cal[3].as<float>();
+        calB1 = cal[4].as<float>();
+        calB2 = cal[5].as<float>();
+        hasTouchCal = true;
+      }
+    }
     if (k_mutex_lock(&recordMutex, K_MSEC(20)) == 0) {
       for (int i = 0; i < 2; ++i) {
         recordSlots[i].length = recordSlots[i].nextPart = recordSlots[i].partCount = recordSlots[i].lastPartLen = 0;
@@ -420,7 +538,7 @@ void processProtocolRecord(const char *buf) {
     unsigned idx = doc["body"]["index"] | 0U;
     const char *payload = doc["body"]["payload"];
 
-    if (fid != activeFrameId || idx != receivedChunks || !payload) {
+    if (fid != activeFrameId || idx != receivedChunks || !payload || idx >= expectedChunks || strlen(payload)>MaxPayload) {
       // Chunk out of order, missing, or frame ID mismatch -> mark corrupt
       frameState = FRAME_CORRUPT;
       return;
@@ -431,7 +549,7 @@ void processProtocolRecord(const char *buf) {
     runningCrc = crc32Update(runningCrc, "\n", 1);
 
     // Render primitive to TFT display
-    renderPrimitive(payload);
+    strcpy(staged[idx], payload);
     ++receivedChunks;
     return;
   }
@@ -459,7 +577,32 @@ void processProtocolRecord(const char *buf) {
       return;
     }
 
-    // Frame completely verified and rendered with CRC integrity
+    uint32_t start = millis();
+    commitMillis=start; commitTick=doc["t_ms"] | 0U;
+    if (!activeIsDelta || strcmp(activeScreen,"NAVIGATION")) animating=false;
+    bool buffered = !activeIsDelta && band.getBuffer();
+    for (int top=0; top<240; top += buffered ? 16 : 240) {
+      if (buffered) band.fillScreen(0);
+      Adafruit_GFX &surface = buffered ? static_cast<Adafruit_GFX&>(band) : static_cast<Adafruit_GFX&>(tft);
+      for (unsigned i=0; i<receivedChunks; ++i) {
+        JsonDocument ops;
+        if (deserializeJson(ops, staged[i]) || !paint(ops.as<JsonArrayConst>(), surface, top)) {
+          frameState = FRAME_IDLE;
+          Bridge.notify("sx_event","resync",String(activeSession),acknowledgedFrameId,"INVALID DRAW",++eventSeq);
+          return;
+        }
+      }
+      if (buffered) tft.drawRGBBitmap(0,top,band.getBuffer(),320,16);
+      pollMagnetometer();
+    }
+    uint32_t renderDuration = millis() - start;
+    maxRenderMs = max(maxRenderMs, renderDuration);
+    commitMillis = millis(); // Re-anchor commitMillis after render completion so lease does not expire during render
+    if (arrowPendingRenewal) {
+      arrowDeadline = commitMillis + arrowPendingTtl;
+      animating = dialFresh(arrowDeadline, millis());
+      arrowPendingRenewal = false;
+    }
     acknowledgedFrameId = activeFrameId;
     frameState = FRAME_IDLE;
     Bridge.notify("sx_event", "ack", String(activeSession), acknowledgedFrameId, "", ++eventSeq);
@@ -641,6 +784,7 @@ void pollMagnetometer() {
         lastAxes[0] = x;
         lastAxes[1] = y;
         lastAxes[2] = z;
+        maxMagGapMs = max(maxMagGapMs, now-lastValidVector);
         lastValidVector = now;
         ++validSampleCount;
         if (hostSession) {
@@ -719,19 +863,210 @@ String onMagTelemetry() {
     k_mutex_unlock(&telemetryMutex);
   }
 
-  char buf[160];
+  char buf[256];
   snprintf(buf, sizeof(buf),
-           "{\"id\":%u,\"phase\":%u,\"err\":%lu,\"drdy\":%lu,\"ovl\":%lu,\"valid\":%lu,\"emit\":%lu,\"rec\":%lu,\"age\":%lu}",
+           "{\"id\":%u,\"phase\":%u,\"err\":%lu,\"drdy\":%lu,\"ovl\":%lu,\"valid\":%lu,\"emit\":%lu,\"rec\":%lu,\"age\":%lu,\"render_max_ms\":%lu,\"mag_gap_max_ms\":%lu,\"lease_exp\":%lu,\"dial_frames\":%lu,\"disappear\":%u}",
            chipId, phase, (unsigned long)err, (unsigned long)drdy,
            (unsigned long)ovl, (unsigned long)valid, (unsigned long)emit,
-           (unsigned long)rec, (unsigned long)age);
+           (unsigned long)rec, (unsigned long)age, (unsigned long)maxRenderMs, (unsigned long)maxMagGapMs,
+           (unsigned long)leaseExpirationCount, (unsigned long)dialFramesRendered, (unsigned)lastArrowDisappearReason);
   return String(buf);
+}
+
+String onTouchDiag() {
+  char buf[256];
+  snprintf(buf, sizeof(buf),
+           "{\"samples\":%lu,\"down\":%lu,\"up\":%lu,\"short\":%lu,\"z_min\":%d,\"z_max\":%d,\"x\":%d,\"y\":%d,\"z\":%d}",
+           (unsigned long)touchTotalSamples, (unsigned long)touchDownCount,
+           (unsigned long)touchUpCount, (unsigned long)touchShortTapCount,
+           touchZMin == 4095 ? 0 : touchZMin, touchZMax,
+           touchLastRaw[0], touchLastRaw[1], touchLastRaw[2]);
+  return String(buf);
+}
+
+String onNavLease(String sess, float target, uint32_t ttlMs) {
+  if (sess.length() > 0 && sess != activeSession) return String("ERR:SESSION");
+  if (ttlMs == 0) {
+    animating = false;
+    lastArrowDisappearReason = ARROW_REASON_EXPLICIT_CLEAR;
+    paintDial(false);
+    tft.drawRGBBitmap(219, 60, dial.getBuffer(), 81, 81);
+    return String("OK,CLEARED");
+  }
+  targetAngle = target;
+  uint32_t ttl = constrain(ttlMs, 0, 3000);
+  arrowDeadline = millis() + ttl;
+  bool fresh = dialFresh(arrowDeadline, millis());
+  if (!animating && fresh) {
+    shownAngle = targetAngle;
+  }
+  animating = fresh;
+  return String("OK,") + String(arrowDeadline);
 }
 
 // ---------------------------------------------------------------------------
 // Setup & Main Loop
 // ---------------------------------------------------------------------------
 char dispatchBuffer[MaxRecord + 1];
+
+// Only the main loop accesses SPI. RPC readers share one packed atomic snapshot.
+atomic_t touchProbe, touchSnapshot;
+String rawTouch() {
+  atomic_set(&touchProbe, 25);
+  uint32_t sample=atomic_get(&touchSnapshot);
+  if (!sample) return String("-");
+  return String((sample>>12)&4095)+","+String(sample&4095);
+}
+
+#if TOUCH_USE_SOFT_SPI
+static inline void touchBitDelay() {
+  delayMicroseconds(1);
+}
+
+static uint16_t touchSoftAxis(uint8_t command) {
+  digitalWrite(TOUCH_CLK_PIN, LOW);
+  digitalWrite(TOUCH_MOSI_PIN, LOW);
+  touchBitDelay();
+
+  // 1. Transmit 8-bit command (MSB first, SPI Mode 0)
+  for (int i = 7; i >= 0; --i) {
+    digitalWrite(TOUCH_MOSI_PIN, (command >> i) & 1);
+    touchBitDelay();
+    digitalWrite(TOUCH_CLK_PIN, HIGH);
+    touchBitDelay();
+    digitalWrite(TOUCH_CLK_PIN, LOW);
+  }
+
+  digitalWrite(TOUCH_MOSI_PIN, LOW);
+
+  // 2. Read 16-bit response (MSB first, clocks 9..24; bit 15=BUSY, bits 14..3=D11..D0)
+  uint16_t raw = 0;
+  for (int i = 0; i < 16; ++i) {
+    digitalWrite(TOUCH_CLK_PIN, HIGH);
+    touchBitDelay();
+    raw = (raw << 1) | (digitalRead(TOUCH_MISO_PIN) & 1);
+    digitalWrite(TOUCH_CLK_PIN, LOW);
+    touchBitDelay();
+  }
+
+  return (raw >> 3) & 4095;
+}
+#endif
+
+uint16_t touchAxis(uint8_t command) {
+#if TOUCH_USE_SOFT_SPI
+  return touchSoftAxis(command);
+#else
+  SPI.transfer(command);
+  return SPI.transfer16(0)>>3 & 4095;
+#endif
+}
+
+void pollTouch() {
+  static uint32_t last = 0;
+  static int stable = 0, oldX = 0, oldY = 0;
+  static bool down = false;
+  static bool tapCandidate = false;
+  static int candX = 0, candY = 0;
+
+  uint32_t now = millis();
+  if (now - last < 10) return; // 100 Hz polling rate
+  last = now;
+
+  bool probe = atomic_get(&touchProbe) > 0;
+  if (!probe && !touchEnabled) {
+    down = false;
+    stable = 0;
+    tapCandidate = false;
+    return;
+  }
+  if (probe) atomic_dec(&touchProbe);
+
+#if !TOUCH_USE_SOFT_SPI
+  SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
+#endif
+
+  digitalWrite(TOUCH_CS_PIN, LOW);
+  int z = touchAxis(0xb1);
+  int x = touchAxis(0xd1);
+  int y = touchAxis(0x90);
+  digitalWrite(TOUCH_CS_PIN, HIGH);
+
+#if !TOUCH_USE_SOFT_SPI
+  SPI.endTransaction();
+#endif
+
+  // Pressure threshold with hysteresis: 70 to enter, 45 to sustain
+  int thresh = down ? 45 : 70;
+  bool pressed = (z >= thresh && z < 4095 && x > 0 && x < 4095 && y > 0 && y < 4095);
+
+  atomic_set(&touchSnapshot, pressed ? (1 << 24) | (x << 12) | y : 0);
+
+  ++touchTotalSamples;
+  if (pressed) {
+    if (z < touchZMin) touchZMin = z;
+    if (z > touchZMax) touchZMax = z;
+    touchLastRaw[0] = x;
+    touchLastRaw[1] = y;
+    touchLastRaw[2] = z;
+  }
+
+  stable = pressed ? min(3, max(0, stable) + 1) : max(-3, min(0, stable) - 1);
+
+  const char *phase = nullptr;
+
+  if (!down) {
+    if (stable >= 2) {
+      down = true;
+      phase = "down";
+      tapCandidate = false;
+      ++touchDownCount;
+    } else if (pressed) {
+      tapCandidate = true;
+      candX = x;
+      candY = y;
+    } else if (tapCandidate && stable <= -1) {
+      // Short tap detected: contact lasted for 1 sample, then released
+      tapCandidate = false;
+      ++touchShortTapCount;
+      ++touchDownCount;
+      ++touchUpCount;
+      if (touchEnabled && guiActive && acknowledgedFrameId) {
+        Bridge.notify("sx_event", "touchraw", String(activeSession), acknowledgedFrameId,
+                      "down," + String(candX) + "," + String(candY), ++eventSeq);
+        Bridge.notify("sx_event", "touchraw", String(activeSession), acknowledgedFrameId,
+                      "up," + String(candX) + "," + String(candY), ++eventSeq);
+      }
+      return;
+    }
+  } else {
+    // Currently down
+    if (stable <= -2) {
+      down = false;
+      phase = "up";
+      x = oldX;
+      y = oldY;
+      ++touchUpCount;
+    } else if (pressed && (abs(x - oldX) > 35 || abs(y - oldY) > 35)) {
+      phase = "move";
+    }
+  }
+
+  if (phase) {
+    oldX = x;
+    oldY = y;
+    if (touchEnabled && guiActive && acknowledgedFrameId) {
+      Bridge.notify("sx_event", "touchraw", String(activeSession), acknowledgedFrameId,
+                    String(phase) + "," + String(x) + "," + String(y), ++eventSeq);
+    }
+    // Immediate local feedback ring
+    if (hasTouchCal && strcmp(phase, "down") == 0) {
+      int sx = constrain(lround(calA0 * x + calA1 * y + calA2), 0, 319);
+      int sy = constrain(lround(calB0 * x + calB1 * y + calB2), 0, 239);
+      tft.drawCircle(sx, sy, 3, 0x2CF2);
+    }
+  }
+}
 
 void setup() {
   // Pin Modes
@@ -755,6 +1090,16 @@ void setup() {
   digitalWrite(TFT_RST, HIGH);
   delay(120);
 
+  // Initialize Touch Controller Pins (Stage 6.1.1)
+  pinMode(TOUCH_CS_PIN, OUTPUT);
+  digitalWrite(TOUCH_CS_PIN, HIGH);
+#if TOUCH_USE_SOFT_SPI
+  pinMode(TOUCH_CLK_PIN, OUTPUT);
+  digitalWrite(TOUCH_CLK_PIN, LOW);
+  pinMode(TOUCH_MOSI_PIN, OUTPUT);
+  digitalWrite(TOUCH_MOSI_PIN, LOW);
+  pinMode(TOUCH_MISO_PIN, INPUT);
+#endif
   SPI.begin();
   tft.begin();
   tft.setRotation(1); // 320x240 landscape
@@ -782,6 +1127,9 @@ void setup() {
   Bridge.begin();
   Bridge.provide("sx_part", acceptPart);
   Bridge.provide_safe("sx_sensor_heartbeat", onSensorHeartbeat);
+  Bridge.provide_safe("sx_touch_raw", rawTouch);
+  Bridge.provide_safe("sx_touch_diag", onTouchDiag);
+  Bridge.provide_safe("sx_nav_lease", onNavLease);
   Bridge.provide_safe("sx_mag_telemetry", onMagTelemetry);
 
   // Notify Linux Host that MCU has booted
@@ -815,5 +1163,7 @@ void loop() {
   }
 
   pollInputs();
+  pollTouch();
+  animateDial();
   pollMagnetometer();
 }

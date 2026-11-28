@@ -96,6 +96,7 @@ def main():
         "global_places.py",
         "diag_compass_60s.py",
         "diag_graphical_frame.py",
+        "touch_calibration.py",
         "ai_worker.py",
         "chat.py",
     ]

@@ -96,8 +96,13 @@ class Handheld:
 
     def hit(self, x, y):
         if self.layout == self.context():
+            # 1. Exact hitbox match
             for i, (left, top, w, h, cmd) in enumerate(self.targets):
                 if left <= x < left + w and top <= y < top + h:
+                    return (i, cmd)
+            # 2. Tolerant match (3-pixel margin for button seams and edge touches)
+            for i, (left, top, w, h, cmd) in enumerate(self.targets):
+                if left - 3 <= x < left + w + 3 and top - 3 <= y < top + h + 3:
                     return (i, cmd)
         return (None, None)
 
@@ -110,7 +115,7 @@ class Handheld:
         if phase == 'down':
             if self.press and now - self.press[4] > 2:
                 self.press = None
-            if self.press is None and now - self.last_up >= 0.05:
+            if self.press is None and now - self.last_up >= 0.03:
                 self.vertical_drag = False
                 self.press = (self.context(), cmd, x, y, now, False)
             return

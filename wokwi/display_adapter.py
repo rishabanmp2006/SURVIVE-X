@@ -74,6 +74,15 @@ class TFTDisplay(DisplayAdapter):
         for a, b in zip(points, points[1:] + points[:1]):
             self.draw_line(*a, *b, color)
 
+    def draw_nav_arrow(self, cx, cy, radius, angle_deg, status, label):
+        if (getattr(self, "local_arrow", False) and status == "OK" and angle_deg is not None
+                and (cx, cy, radius) == (259, 100, 40) and label != "NORTH"):
+            color = Colors.GREEN if abs(angle_deg)<15 else Colors.CYAN if abs(angle_deg)<90 else Colors.AMBER
+            self.ops.append(['a', round(angle_deg), rgb565(color), rgb565(self.background or Colors.BG),
+                             (self.arrow_tick + self.arrow_ttl_ms) & 0xffffffff])
+            return
+        super().draw_nav_arrow(cx, cy, radius, angle_deg, status, label)
+
     def draw_polygon(self, points, color, width=0):
         if len(points) == 7 and not width:
             self.ops.append(['p', rgb565(color), *[list(p) for p in points]])
@@ -156,6 +165,8 @@ def bounds(op):
         return op[1], op[2], op[1]+6*op[3]*len(op[5]), op[2]+8*op[3]
     if kind == 'l':
         return min(op[1], op[3]), min(op[2], op[4]), max(op[1], op[3])+1, max(op[2], op[4])+1
+    if kind == 'a':
+        return 219, 60, 300, 141
     if kind == 'p':
         return (min(p[0] for p in op[2:]), min(p[1] for p in op[2:]),
                 max(p[0] for p in op[2:])+1, max(p[1] for p in op[2:])+1)
@@ -179,6 +190,8 @@ def region_delta(old, new):
     for tag, i, j, k, end in SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
         if tag != 'equal':
             regions.extend(bounds(op) for op in old[i:j] + new[k:end])
+    if len(old)==len(new) and all(a==b or a[0]==b[0]=='a' for a,b in zip(old,new)):
+        return [b for a,b in zip(old,new) if a!=b]
     merged = []
     for region in regions:
         index = 0
@@ -201,10 +214,16 @@ def region_delta(old, new):
                       rect[2]<=region[2] and rect[3]<=region[3])
             if inside:
                 result.append(op)
-            elif op[0]=='r' and op[6] is None:
+            elif op[0]=='r':
                 x1=max(rect[0],region[0]); y1=max(rect[1],region[1])
                 x2=min(rect[2],region[2]); y2=min(rect[3],region[3])
                 result.append(['r',x1,y1,x2-x1,y2-y1,op[5],None])
+                if op[6] is not None:
+                    l,t,r,b = rect
+                    for edge in ((l,t,r,t+1),(l,b-1,r,b),(l,t,l+1,b),(r-1,t,r,b)):
+                        if intersects(edge,region):
+                            x,y=max(edge[0],x1),max(edge[1],y1)
+                            result.append(['r',x,y,min(edge[2],x2)-x,min(edge[3],y2)-y,op[6],None])
             else:
                 return None
     if len(result)>MAX_CHUNKS:
@@ -243,9 +262,12 @@ class IncrementalEncoder(ProtocolEncoder):
         self.acknowledged = 0
 
     def hello(self, now=0, controls=False):
-        return self.packet('hello', {'width':320, 'height':240, 'color':'RGB565',
+        body = {'width':320, 'height':240, 'color':'RGB565',
             'font':'gfx-classic-6x8-ascii', 'max_payload':160, 'watchdog_ms':1000,
-            'profile':3, 'controls':bool(controls)}, now)
+            'profile':3, 'controls':bool(controls), 'touch':getattr(self,'touch_enabled',False)}
+        if getattr(self, 'touch_affine', None):
+            body['touch_cal'] = self.touch_affine
+        return self.packet('hello', body, now)
 
     def acknowledge(self, frame_id):
         if self.pending and self.pending[0] == frame_id:
@@ -263,6 +285,9 @@ class IncrementalEncoder(ProtocolEncoder):
         if self.pending:
             raise ValueError('frame awaiting acknowledgment')
         display = TFTDisplay(handheld=bool(getattr(app, "handheld", None)))
+        display.local_arrow = getattr(self, 'local_arrow', False)
+        display.arrow_tick = now
+        display.arrow_ttl_ms = 2500
         app.render(display)
         screen = ('AI_CHAT' if app.current_screen in (Screen.ASSISTANT_INFO, Screen.AI_KEYBOARD)
                   else 'HOME' if app.current_screen == Screen.HOME

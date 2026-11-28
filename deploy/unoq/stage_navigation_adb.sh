@@ -32,7 +32,7 @@ if [ -z "$DEVICES" ]; then
     echo "  rsync -avz --progress \\"
     echo "    --exclude '.git' --exclude '.venv' --exclude '*.gguf' --exclude 'places_world.db*' \\"
     echo "    $PROJECT_ROOT/ arduino@10.172.110.68:$TARGET_DIR/"
-    exit 0
+    exit 1
 fi
 
 # Select target device (defaults to verified target serial 1489185379 if present)
@@ -50,6 +50,10 @@ echo "Selected target ADB device: $SELECTED_DEVICE"
 echo "[2/5] Checking target environment on $SELECTED_DEVICE..."
 TARGET_ARCH=$(adb -s "$SELECTED_DEVICE" shell uname -m 2>/dev/null || echo "unknown")
 echo "Target Architecture: $TARGET_ARCH"
+if [[ "${TARGET_ARCH//$'\r'/}" != "aarch64" ]]; then
+    echo "ERROR: unsupported target architecture" >&2
+    exit 1
+fi
 
 echo "[3/5] Creating target directory ($TARGET_DIR) without deleting existing files..."
 adb -s "$SELECTED_DEVICE" shell "mkdir -p $TARGET_DIR/wokwi $TARGET_DIR/deploy/unoq $TARGET_DIR/unoq_sketch $TARGET_DIR/diag_tft_sketch"
@@ -67,6 +71,7 @@ NAV_FILES=(
     "compass_calibration.py"
     "unoq_app.py"
     "unoq_bridge.py"
+    "touch_calibration.py"
     "global_places.py"
     "diag_compass_60s.py"
     "deploy/unoq/diag_compass_60s.py"
@@ -81,9 +86,9 @@ NAV_FILES=(
     "places.py"
     "places.db"
     "places_bengaluru.db"
-    "waypoints.json"
     "wokwi/display_adapter.py"
     "unoq_sketch/unoq_sketch.ino"
+    "unoq_sketch/dial_motion.h"
     "diag_tft_sketch/diag_tft_sketch.ino"
     "deploy/unoq/install.sh"
     "deploy/unoq/start.sh"
@@ -107,9 +112,13 @@ for rel in "${NAV_FILES[@]}"; do
         echo "  Pushing $rel..."
         adb -s "$SELECTED_DEVICE" push "$SRC" "$DST" >/dev/null
     else
-        echo "  WARNING: Source file $SRC missing!" >&2
+        echo "  ERROR: Source file $SRC missing!" >&2
+        exit 1
     fi
 done
+
+# Verify the deployed immutable assets against the staged manifest.
+adb -s "$SELECTED_DEVICE" shell "cd '$TARGET_DIR' && python3 -c 'import hashlib,json,pathlib; d=json.load(open(\"deploy/unoq/NAVIGATION_MANIFEST.json\")); bad=[p for p,h in d[\"files\"].items() if not pathlib.Path(p).is_file() or hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()!=h]; print(\"Integrity failures:\",bad); raise SystemExit(bool(bad))'"
 
 # 5. Check Python dependencies & group permissions on target
 echo "[5/5] Checking Python prerequisites and permissions on target..."
@@ -143,21 +152,23 @@ for mod in (\"sqlite3\", \"json\", \"math\", \"fcntl\", \"socket\", \"threading\
         missing.append(mod)
 if missing:
     print(\"MISSING PREREQUISITES:\", missing)
+    raise SystemExit(1)
 else:
     print(\"CORE PREREQUISITES VERIFIED: All mandatory standard libraries available.\")
 
 import sys
 sys.path.insert(0, \"$TARGET_DIR\")
 core_missing = []
-for mod in (\"app\", \"navigation\", \"hardware_sensors\", \"sensor_sources\", \"wireless_gnss\", \"ghost_mode\", \"ghost_runtime\", \"compass_calibration\", \"unoq_app\", \"unoq_bridge\", \"global_places\", \"diag_compass_60s\", \"diag_graphical_frame\"):
+for mod in (\"app\", \"navigation\", \"hardware_sensors\", \"sensor_sources\", \"wireless_gnss\", \"ghost_mode\", \"ghost_runtime\", \"compass_calibration\", \"unoq_app\", \"unoq_bridge\", \"touch_calibration\", \"global_places\", \"diag_compass_60s\", \"diag_graphical_frame\"):
     try:
         __import__(mod)
     except Exception as exc:
         core_missing.append((mod, str(exc)))
 if core_missing:
-    print(\"WARNING: Target modules failed import check:\", core_missing)
+    print(\"ERROR: Target modules failed import check:\", core_missing)
+    raise SystemExit(1)
 else:
-    print(\"CORE MODULES VERIFIED: All 13 navigation modules imported successfully on target.\")
+    print(\"CORE MODULES VERIFIED: All 14 navigation modules imported successfully on target.\")
 '
 "
 
@@ -177,13 +188,17 @@ echo "       arduino-cli upload \${PORT:+-p \"\$PORT\"} --fqbn arduino:zephyr:un
 echo "  3b. (Optional) Run isolated TFT hardware diagnostic (tests RGB & text independently):"
 echo "       cd $TARGET_DIR && arduino-cli compile --fqbn arduino:zephyr:unoq diag_tft_sketch"
 echo "       arduino-cli upload \${PORT:+-p \"\$PORT\"} --fqbn arduino:zephyr:unoq diag_tft_sketch"
-echo "  4. Run 60-second compass diagnostic (fail-closed without unverified declination):"
+echo "  4. Perform 5-point touch calibration:"
+echo "       cd $TARGET_DIR && /home/arduino/SURVIVE-X/.venv/bin/python3 touch_calibration.py touch_cal.json"
+echo "  4b. Verify touch mapping with live crosshairs/coordinates:"
+echo "       cd $TARGET_DIR && /home/arduino/SURVIVE-X/.venv/bin/python3 touch_calibration.py touch_cal.json --test"
+echo "  5. Run 60-second compass diagnostic (fail-closed without unverified declination):"
 echo "       cd $TARGET_DIR && /home/arduino/SURVIVE-X/.venv/bin/python3 diag_compass_60s.py --duration 60 --calibration bench_compass_cal.json"
-echo "  5. Run graphical frame reliability benchmark:"
+echo "  6. Run graphical frame reliability benchmark:"
 echo "       cd $TARGET_DIR && /home/arduino/SURVIVE-X/.venv/bin/python3 diag_graphical_frame.py"
-echo "  6. Run standalone terminal diagnostic:"
+echo "  7. Run standalone terminal diagnostic:"
 echo "       cd $TARGET_DIR && /home/arduino/SURVIVE-X/.venv/bin/python3 unoq_app.py --navigation-only --waypoints waypoints.json --compass-calibration bench_compass_cal.json --terminal-diag"
-echo "  7. Launch full navigation service:"
+echo "  8. Launch full navigation service:"
 echo "       cd $TARGET_DIR/deploy/unoq && chmod +x *.sh && ./install.sh && ./start.sh"
 echo ""
 echo "To rollback:"
