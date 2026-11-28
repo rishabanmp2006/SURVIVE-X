@@ -193,7 +193,8 @@ class NavigationSafetyTests(unittest.TestCase):
         self.assertFalse(self.open_app().waypoint_mgr.list_waypoints())
 
     def test_legacy_and_malformed_stores_preserved(self):
-        production = Path(__file__).with_name("waypoints.json").read_bytes()
+        repo_root = Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name == "tests" else Path(__file__).resolve().parent
+        production = (repo_root / "waypoints.json").read_bytes()
         self.wp.write_bytes(production)
         ui = self.open_app()
         self.assertEqual(len(ui.waypoint_mgr.list_waypoints()), len(json.loads(production)["waypoints"]))

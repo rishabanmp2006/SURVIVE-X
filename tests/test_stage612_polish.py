@@ -6,6 +6,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import app
 import handheld
@@ -116,7 +117,8 @@ class Stage612TouchResponsivenessTest(unittest.TestCase):
         cal = {"affine": [-0.1, 0.0, 350.0, 0.0, 0.066, -33.3]}
         events_processed = []
 
-        link = BridgeLink(touch_points=cal)
+        with patch.object(BridgeLink, '_worker'):
+            link = BridgeLink(touch_points=cal)
         self.addCleanup(link.close)
         link.connected = True
         link.active = True

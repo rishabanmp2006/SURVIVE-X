@@ -6,7 +6,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
 const dir=mkdtempSync(join(tmpdir(),'survivex-review-'));
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+const journeyPy = fileURLToPath(new URL('../journey.py', import.meta.url));
+const rescueHtml = new URL('../tools/web/rescue.html', import.meta.url).href;
+const benchmarkGhostPy = fileURLToPath(new URL('../tools/benchmarks/benchmark_ghost.py', import.meta.url));
 const chrome=process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const child=spawn(chrome,['--headless','--disable-background-networking','--disable-component-update',
   '--no-first-run','--no-default-browser-check','--remote-debugging-pipe','--user-data-dir='+dir],
@@ -37,8 +42,8 @@ async function evaluate(expression){
 }
 try{
   const good=join(dir,'trek.json');
-  execFileSync(process.env.PYTHON||'python3',['journey.py','demo',good]);
-  const {targetId}=await call('Target.createTarget',{url:new URL('./rescue.html',import.meta.url).href});
+  execFileSync(process.env.PYTHON||'python3',[journeyPy,'demo',good],{cwd:repoRoot});
+  const {targetId}=await call('Target.createTarget',{url:rescueHtml});
   ({sessionId}=await call('Target.attachToTarget',{targetId,flatten:true}));
   await call('Network.enable');
   await call('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
@@ -75,7 +80,7 @@ try{
   const broken=join(dir,'malformed.json');writeFileSync(broken,'{');
   assert.match(await open(broken),/rejected/);
   const ghostExport=join(dir,'ghost.json');
-  execFileSync(process.env.PYTHON||'python3',['benchmark_ghost.py','--export',ghostExport]);
+  execFileSync(process.env.PYTHON||'python3',[benchmarkGhostPy,'--export',ghostExport],{cwd:repoRoot});
   assert.match(await open(ghostExport),/SYNTHETIC TEST DATA.*verified/);
   assert(await evaluate("events.some(e=>e.kind==='ghost'&&e.data.event==='correction'&&e.data.error_m>0)"));
   assert(await evaluate("events.some(e=>e.kind==='ghost'&&e.data.source==='PDR') && segments.flat().every(e=>e.kind==='position'&&e.data.source==='SIMULATED')"));

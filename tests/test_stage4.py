@@ -4,11 +4,18 @@ import json
 import os
 from pathlib import Path
 import socket
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
+
+_ROOT = str(Path(__file__).resolve().parent.parent)
+_DATA = str(Path(__file__).resolve().parent.parent / "tools" / "data")
+for p in (_ROOT, _DATA):
+    if p not in sys.path:
+        sys.path.insert(0, p)
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")

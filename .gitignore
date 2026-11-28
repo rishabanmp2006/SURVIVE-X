@@ -25,3 +25,18 @@ survivex-journeys.sqlite*
 # Local backups and presentation assets
 /backups/
 /presentation/
+
+# SQLite journals and temporary artifacts
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.tmp
+*.tmp.*
+
+# Build artifacts
+build/
+.arduino/
+

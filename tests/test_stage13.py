@@ -11,6 +11,12 @@ import tempfile
 import time
 import unittest
 
+_ROOT = str(Path(__file__).resolve().parent.parent)
+_TESTS = str(Path(__file__).resolve().parent)
+for p in (_ROOT, _TESTS):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
 import app
 import journey
 from test_stage5 import FakeWorker
@@ -194,7 +200,8 @@ def recover(real=False):
         assert [e['data']['valid'] for e in events if e['kind']=='sensor'] == [False,True,False,True]
         print('Verified recovered events:', len(events), flush=True)
         if real:
-            subprocess.run(['node','test_rescue.mjs',str(output)], check=True)
+            test_rescue_path = str(Path(__file__).resolve().parent / 'test_rescue.mjs')
+            subprocess.run(['node', test_rescue_path, str(output)], check=True)
 
 
 class TrekTests(unittest.TestCase):

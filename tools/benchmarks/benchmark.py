@@ -18,6 +18,12 @@ Saves complete raw model responses and structured metrics to results.json.
 
 import argparse
 import hashlib
+from pathlib import Path
+import sys
+
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 import json
 import os
 import platform

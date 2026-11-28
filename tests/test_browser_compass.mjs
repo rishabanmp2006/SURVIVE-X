@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-const html=readFileSync(new URL('./phone_share.html',import.meta.url),'utf8');
+const html=readFileSync(new URL('../tools/web/phone_share.html',import.meta.url),'utf8');
 const elements=new Map();
 const context=vm.createContext({
   location:{hash:''}, history:{replaceState(){}}, screen:{orientation:{angle:0,addEventListener(){}}},

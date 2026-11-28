@@ -13,6 +13,12 @@ import textwrap
 import time
 import unittest
 
+_ROOT = str(Path(__file__).resolve().parent.parent)
+_BENCH = str(Path(__file__).resolve().parent.parent / "tools" / "benchmarks")
+for p in (_ROOT, _BENCH):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
 import app
 import journey
 import navigation as nav
@@ -372,6 +378,7 @@ class IntegrationTests(unittest.TestCase):
         path = self.root/'incident'
         script = """
             import os, sqlite3, sys, time
+            sys.path.insert(0, os.path.abspath('tools/benchmarks'))
             import journey
             from benchmark_ghost import trajectory,WALL
             from ghost_mode import Reconstruction

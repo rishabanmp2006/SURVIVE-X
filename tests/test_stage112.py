@@ -18,7 +18,7 @@ import app
 import global_places as world
 from places import Place, PlacesDatabase
 
-SAMPLE = Path(__file__).with_name("tests") / "data" / "geonames-sample.json"
+SAMPLE = (Path(__file__).resolve().parent / "data" / "geonames-sample.json") if (Path(__file__).resolve().parent / "data" / "geonames-sample.json").exists() else (Path(__file__).resolve().parent / "tests" / "data" / "geonames-sample.json")
 
 
 class GazetteerTests(unittest.TestCase):

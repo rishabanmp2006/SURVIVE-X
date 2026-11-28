@@ -19,9 +19,10 @@ class FluidUITests(unittest.TestCase):
           assert(dialDifference(1,359)==2 && dialDifference(359,1)==-2);
           assert(dialFresh(12,UINT32_MAX) && !dialFresh(12,12) && !dialFresh(12,13));
         }'''
+        repo_root = Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name == "tests" else Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory() as temp:
             exe = Path(temp)/'motion'
-            subprocess.run(['c++','-I',str(Path(__file__).resolve().parent),'-x','c++','-','-o',exe],
+            subprocess.run(['c++','-I',str(repo_root),'-x','c++','-','-o',exe],
                            input=code,text=True,check=True)
             subprocess.run([exe],check=True)
 

@@ -369,8 +369,9 @@ class Stage551MutexRepairTests(unittest.TestCase):
 
     def test_tft_hardware_pinout_invariants(self):
         """Verify unoq_sketch.ino and diag_tft_sketch.ino adhere to verified 3.3V SPI hardware pins."""
-        ino_path = Path(__file__).resolve().parent / "unoq_sketch" / "unoq_sketch.ino"
-        diag_path = Path(__file__).resolve().parent / "diag_tft_sketch" / "diag_tft_sketch.ino"
+        repo_root = Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name == "tests" else Path(__file__).resolve().parent
+        ino_path = repo_root / "unoq_sketch" / "unoq_sketch.ino"
+        diag_path = repo_root / "diag_tft_sketch" / "diag_tft_sketch.ino"
 
         for p in (ino_path, diag_path):
             content = p.read_text()
@@ -384,7 +385,8 @@ class Stage551MutexRepairTests(unittest.TestCase):
 
     def test_sensor_only_gnss_and_compass_preservation(self):
         """Sensor-only path with live GNSS and compass continues to function cleanly with new mutex code."""
-        bench_cal_path = Path(__file__).resolve().parent / "bench_compass_cal.json"
+        repo_root = Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name == "tests" else Path(__file__).resolve().parent
+        bench_cal_path = repo_root / "bench_compass_cal.json"
         calibrator = CompassCalibrator(bench_cal_path)
         sensors = LiveSensors(clock=time.monotonic)
 

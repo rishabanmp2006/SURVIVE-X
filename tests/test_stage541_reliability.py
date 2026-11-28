@@ -25,7 +25,8 @@ class Stage541ReliabilityTests(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp_dir.name)
-        self.bench_cal_path = Path(__file__).resolve().parent / "bench_compass_cal.json"
+        repo_root = Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name == "tests" else Path(__file__).resolve().parent
+        self.bench_cal_path = repo_root / "bench_compass_cal.json"
         self.calibrator = CompassCalibrator(self.bench_cal_path)
 
     def tearDown(self):

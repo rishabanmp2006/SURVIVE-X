@@ -26,7 +26,7 @@ from unoq_bridge import BridgeLink
 class TestStage611SoftSpi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.root = Path(__file__).resolve().parent
+        cls.root = Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name == "tests" else Path(__file__).resolve().parent
         cls.ino_path = cls.root / "unoq_sketch" / "unoq_sketch.ino"
         cls.ino_text = cls.ino_path.read_text()
 

@@ -2,10 +2,15 @@
 import argparse
 import contextlib
 import json
+from pathlib import Path
 import resource
 import statistics
 import sys
 import time
+
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 from global_places import DEFAULT_DB, Gazetteer
 

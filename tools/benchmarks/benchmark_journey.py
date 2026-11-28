@@ -3,8 +3,13 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import time
+
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 import journey
 import navigation as nav

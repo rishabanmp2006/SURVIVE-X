@@ -157,7 +157,8 @@ os._exit(17)"""
             ui.close()
         self.assertNotIn('shutdown',[e['kind'] for e in self.read(rec)])
         self.assertNotIn('startup',[e['kind'] for e in self.read(resumed)])
-        subprocess.run([sys.executable,'journey.py','delete',str(self.path),rec.id,'--confirm','DELETE'],check=True)
+        repo_root = Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name == "tests" else Path(__file__).resolve().parent
+        subprocess.run([sys.executable, str(repo_root / 'journey.py'), 'delete', str(self.path), rec.id, '--confirm', 'DELETE'], check=True)
         with j.database(self.path) as db:
             self.assertEqual(db.execute('select distinct id from events').fetchall(),[(resumed.id,)])
 

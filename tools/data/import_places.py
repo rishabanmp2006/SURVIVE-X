@@ -8,9 +8,14 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import urllib.parse
 import urllib.request
+
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 import navigation as nav
 import places

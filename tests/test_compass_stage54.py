@@ -27,7 +27,8 @@ class PhysicalCompassCalibrationTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.cal_path = Path(self.tmp.name) / "test_cal.json"
-        self.bench_path = Path(__file__).parent / "bench_compass_cal.json"
+        repo_root = Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name == "tests" else Path(__file__).resolve().parent
+        self.bench_path = repo_root / "bench_compass_cal.json"
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -184,7 +185,8 @@ class PhysicalCompassCalibrationTests(unittest.TestCase):
 
 class BridgeAndSensorsStage54Tests(unittest.TestCase):
     def setUp(self):
-        self.bench_path = Path(__file__).parent / "bench_compass_cal.json"
+        repo_root = Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name == "tests" else Path(__file__).resolve().parent
+        self.bench_path = repo_root / "bench_compass_cal.json"
         self.cal = CompassCalibrator(self.bench_path)
         self.sources = SensorSources()
 
