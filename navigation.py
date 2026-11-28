@@ -206,6 +206,7 @@ class SensorMode(str, Enum):
     SIMULATED = "SIMULATED"
     MANUAL = "MANUAL COORDINATES"
     LIVE_GNSS = "LIVE GNSS"
+    PHONE = "PHONE GPS"
 
 
 def finite_number(value) -> bool:
@@ -232,6 +233,10 @@ class GPSReading:
     sensor_mode: SensorMode = SensorMode.SIMULATED
     receiver_utc: Optional[str] = None  # GGA UTC time of day, without a date
     fix_quality: Optional[int] = None
+    altitude_msl_m: Optional[float] = None
+    altitude_ellipsoid_m: Optional[float] = None
+    geoid_sep_m: Optional[float] = None
+    provenance: Optional[str] = None
 
     def validate(
         self,
@@ -493,7 +498,7 @@ class WaypointManager:
                 loaded[wp.name] = wp
             active = data.get("active_waypoint", next(iter(loaded), None))
             if active is not None and active not in loaded:
-                raise ValueError("Unknown active waypoint")
+                active = next(iter(loaded), None)
             self.active_waypoint_name = active
             self.waypoints = loaded
             self._stored_bytes = raw

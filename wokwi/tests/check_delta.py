@@ -134,4 +134,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run([hello]+full+broken+[h2]+f2)[-1].split()[1]=='0'
     assert run([hello]+full+['TIMEOUT']+delta)[-1].split()[1]=='1'
     ui.close()
+
+    handheld = SURVIVEXApp(storage_path=str(Path(tmp)/'handheld.json'), handheld=True)
+    try:
+        for protocol in (ProtocolEncoder, IncrementalEncoder):
+            encoder = protocol('handheld')
+            packets = [encoder.hello()]
+            for screen in (Screen.HOME, Screen.NAVIGATION, Screen.PLACES_SEARCH, Screen.STATUS,
+                           Screen.JOURNEY, Screen.ASSISTANT_INFO):
+                handheld.handheld.go(screen)
+                packets.extend(encoder.frame(handheld))
+                if isinstance(encoder, IncrementalEncoder):
+                    assert encoder.acknowledge(encoder.frame_id)
+            handheld.handheld.edit('ai_input')
+            packets.extend(encoder.frame(handheld))
+            packets.append('LABEL:Done')
+            results = run(packets)
+            assert len(results) == 7 and all(r.split()[1] == '0' for r in results), results
+    finally:
+        handheld.close()
+    print('PASS handheld dashboard, guidance, search, sensors, journey, AI and keyboard on native profile 2/3 receiver')
 print('PASS profile 3 full, delta, checksum, missing base/chunk, timeout and recovery')

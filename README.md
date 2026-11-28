@@ -1409,3 +1409,13 @@ The native [welcome](docs/stage13-5/welcome.png), [AI reply](docs/stage13-5/assi
 and [Device](docs/stage13-5/device.png) captures use isolated demo data.
 Reproduce them with
 `SURVIVEX_SCREENSHOTS=docs/stage13-5 .venv/bin/python test_stage13.py`.
+
+### Developer phone sensor input
+
+[Pair an Android phone over local HTTPS, test the experimental browser compass or enable native compass input, and run the indoor/outdoor checks](PHONE_BRIDGE.md).
+
+### GHOST MODE — session log, 24 November 2026
+
+Live navigation on the UNO Q Linux host now gates GNSS reacquisition and can reconstruct pedestrian movement from a verified local motion source. The configured GY-271 compass alone cannot detect steps. During an outage with no motion input, Maps shows the last trusted fix and suspends guidance. With calibrated motion, Maps distinguishes the estimated position, model radius and estimated direct bearing. Journey exports preserve reconstruction evidence in the event timeline.
+
+Run `.venv/bin/python benchmark_ghost.py --demo` for a synthetic walk through loss and recovery, or omit `--demo` to compare the last-fix, fixed-stride and adaptive baselines. The report gives the local driver contract, benchmark results, hardware limitations and field validation procedure. [GHOST MODE implementation report](GHOST_MODE_IMPLEMENTATION_REPORT.md)

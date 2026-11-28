@@ -74,6 +74,18 @@ try{
   assert(await evaluate("$('review').hidden"));
   const broken=join(dir,'malformed.json');writeFileSync(broken,'{');
   assert.match(await open(broken),/rejected/);
+  const ghostExport=join(dir,'ghost.json');
+  execFileSync(process.env.PYTHON||'python3',['benchmark_ghost.py','--export',ghostExport]);
+  assert.match(await open(ghostExport),/SYNTHETIC TEST DATA.*verified/);
+  assert(await evaluate("events.some(e=>e.kind==='ghost'&&e.data.event==='correction'&&e.data.error_m>0)"));
+  assert(await evaluate("events.some(e=>e.kind==='ghost'&&e.data.source==='PDR') && segments.flat().every(e=>e.kind==='position'&&e.data.source==='SIMULATED')"));
+  console.log('PASS GHOST correction and estimated evidence separated from GNSS trail');
+  if(process.env.SURVIVEX_PHONE_EXPORT){
+    assert.match(await open(process.env.SURVIVEX_PHONE_EXPORT), /DEVICE.*verified/);
+    assert.equal(await evaluate("$('source').value"),'PHONE GPS');
+    assert(await evaluate("segments.flat().length >= 2 && report.includes('PHONE GPS')"));
+    console.log('PASS phone journey provenance and trail');
+  }
   if(process.argv[2]){
     assert.match(await open(process.argv[2]), /SYNTHETIC TEST DATA.*verified/);
     assert.match(await evaluate('report'), /No journey end/);

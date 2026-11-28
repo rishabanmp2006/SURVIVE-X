@@ -64,3 +64,31 @@ Use temporary waypoint files and a known read-only database snapshot for commiss
 - Compile and run an official minimal Bridge example in App Lab. Then complete and test the profile 3 MCU receiver and selected TFT driver with explicit pin configuration.
 - Confirm the display and controls with deterministic frames, watchdog loss, restart and full/delta recovery. Test sensors and calibration separately.
 - Check model and DB paths, backup the intended writable waypoint file, run `--check`, then measure navigation and AI resource use before any operational use.
+
+## Stage 11 touch input boundary
+
+The target configuration is the 4 GB / 32 GB UNO Q, a 2.8-inch landscape
+320×240 SPI TFT, NEO-6M and GY-271. Identify the actual LCD controller, touch
+controller and magnetometer IC before choosing drivers. Touch bus, IRQ,
+chip select, pinout, orientation, voltage levels and raw endpoints still need
+verification against the purchased module.
+
+A future STM32 controller adapter samples one contact, debounces the physical
+signal and calibrates it to logical pixels with the origin at the visible
+top left. Swap axes for a rotated sensor and reverse either endpoint pair as
+needed. The driver can call `mapTouch(rawX, rawY, calibration, x, y)` and discard samples
+that return false. The matching Mac reference is `handheld.logical_point`. Confirm the
+four corners and the center against the painted orientation. Coalesce motion
+samples; preserve down/up edges. Call `reportTouch` from the sketch loop with
+the active session, last fully painted frame, phase, logical coordinates and
+a monotonically increasing sequence within that session. The physical driver,
+frame decoder and painted-frame acknowledgment still require target integration.
+
+The RPC is `sx_event("touch", session, frame_id, "down,159,119", seq)`.
+The other phases are `move` and `up`. X is 0–319 and Y is 0–239.
+The host bounds and validates the payload before queuing. A press starts on
+an acknowledged frame, outside a pending display transaction. A release can
+cross the pressed-feedback ACK; it must still hit the same action and view.
+Input older than 500 ms in the host queue is discarded. Physical sampling
+latency before RPC arrival requires board measurement. Display profile 2/3
+packets, frame checksums and ACK semantics are unchanged.

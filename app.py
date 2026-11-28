@@ -602,9 +602,10 @@ class SURVIVEXApp:
     Strictly enforces 320x240 screen boundary constraints.
     """
 
-    def __init__(self, storage_path: str = "waypoints.json", db_path: Optional[str] = None, async_search: bool = False, live_sensors=None, live_declination=None, recorder=None, handheld=False, global_db=None, live_start=False):
+    def __init__(self, storage_path: str = "waypoints.json", db_path: Optional[str] = None, async_search: bool = False, live_sensors=None, live_declination=None, recorder=None, handheld=False, global_db=None, live_start=False, ghost=None):
         self.recorder = recorder
         self.last_ai_message = None
+        self.ghost = ghost
         self.last_fix = None
         self.maps_sample = None
         self.heading_step = 15
@@ -762,6 +763,9 @@ class SURVIVEXApp:
 
     def cycle_sensor_mode(self) -> None:
         """Cycles between SIMULATED, MANUAL COORDINATES, and LIVE GNSS."""
+        if self.sensor_mode == nav.SensorMode.PHONE:
+            self.set_notification("Phone mode: stop sharing on the phone")
+            return
         if self.sensor_mode == nav.SensorMode.SIMULATED:
             self.sensor_mode = nav.SensorMode.MANUAL
         elif self.sensor_mode == nav.SensorMode.MANUAL:
@@ -772,6 +776,9 @@ class SURVIVEXApp:
 
     def set_manual_coordinates(self, lat: float, lon: float, alt: Optional[float] = None) -> bool:
         """Sets user manual position coordinates with validation."""
+        if self.sensor_mode == nav.SensorMode.PHONE:
+            self.coord_error = "Phone mode uses the paired position"
+            return False
         valid, err = nav.validate_wgs84(lat, lon)
         if not valid:
             self.coord_error = err
@@ -979,6 +986,8 @@ class SURVIVEXApp:
 
     def close(self):
         self.session.shutdown()
+        if self.ghost:
+            self.ghost.close()
         if self.handheld:
             self.handheld.writer.shutdown(wait=True)
             self.handheld.poll_write()
@@ -1021,7 +1030,8 @@ class SURVIVEXApp:
             )
         else: # LIVE_GNSS
             if self.live_sensors is not None:
-                return self.live_sensors.gps()
+                raw = self.live_sensors.gps()
+                return self.ghost.gps(raw) if self.ghost and self.sensor_mode == nav.SensorMode.LIVE_GNSS else raw
             return nav.GPSReading(
                 lat=0.0,
                 lon=0.0,
@@ -1036,6 +1046,8 @@ class SURVIVEXApp:
 
     def get_current_compass(self, current_time: Optional[float] = None) -> Optional[nav.CompassReading]:
         if self.sensor_mode != nav.SensorMode.SIMULATED:
+            if self.sensor_mode == nav.SensorMode.LIVE_GNSS and self.ghost and self.ghost.pipe:
+                return self.ghost.compass(self.live_declination)
             return self.live_sensors.compass() if self.live_sensors is not None else None
         if not self.sim_compass_available:
             return None
@@ -1074,6 +1086,8 @@ class SURVIVEXApp:
         Returns True if screen state changed.
         """
         now = time.time() if current_time is None else current_time
+        if self.ghost:
+            self.ghost.tick(self, now)
         snapshot = (self.ai.status, self.ai.error, len(self.ai.messages))
         ai_changed = snapshot != self.ai_snapshot
         self.ai_snapshot = snapshot
@@ -1083,16 +1097,17 @@ class SURVIVEXApp:
             self.refresh_places_results(self.navigation_state())
             state_changed = state_changed or previous_generation != self.search_generation
 
-        if self.handheld and (self.current_screen == Screen.NAVIGATION or self.sensor_mode == nav.SensorMode.LIVE_GNSS):
+        if self.handheld and (self.current_screen == Screen.NAVIGATION or self.sensor_mode in (nav.SensorMode.LIVE_GNSS, nav.SensorMode.PHONE)):
             state = self.navigation_state()
             gps = state.gps
             displayed_heading = self.handheld.update_heading(state)
-            sample = (state.position_status, gps.lat, gps.lon, gps.accuracy_m, displayed_heading, gps.fix_quality)
+            preview = self.live_sensors.experimental_heading() if gps.sensor_mode == nav.SensorMode.PHONE else None
+            sample = (preview, state.position_status, gps.lat, gps.lon, gps.accuracy_m, displayed_heading, gps.fix_quality)
             state_changed |= self.current_screen == Screen.NAVIGATION and self.maps_sample != sample
             self.maps_sample = sample
-            if state.has_position and self.sensor_mode == nav.SensorMode.LIVE_GNSS:
+            if state.has_position and self.sensor_mode in (nav.SensorMode.LIVE_GNSS, nav.SensorMode.PHONE):
                 self.last_fix = gps.lat, gps.lon
-        if self.sensor_mode == nav.SensorMode.LIVE_GNSS and self.start_position is None:
+        if self.sensor_mode in (nav.SensorMode.LIVE_GNSS, nav.SensorMode.PHONE) and self.start_position is None:
             self.capture_start()
         if self.sim_has_fix and not self.sim_stale_mode:
             # Active sensor stream simulation: Reading stays fresh as time advances
@@ -1157,7 +1172,7 @@ class SURVIVEXApp:
             return
         elif action in (Action.SIM_MOVE_NORTH, Action.SIM_MOVE_SOUTH, Action.SIM_MOVE_EAST, Action.SIM_MOVE_WEST):
             state = self.navigation_state()
-            if self.sensor_mode == nav.SensorMode.LIVE_GNSS or not state.has_position:
+            if self.sensor_mode in (nav.SensorMode.LIVE_GNSS, nav.SensorMode.PHONE) or not state.has_position:
                 self.set_notification("Movement unavailable")
                 return
             lat, lon = state.gps.lat, state.gps.lon
@@ -2777,7 +2792,7 @@ def run_app_demo(scale: int = 3, step_delay: float = 0.5) -> None:
 # 7. Main Interactive Application Loop
 # ==============================================================================
 
-def run_interactive(scale: int = 3, db_path=None, recorder=None, waypoints="waypoints.json", global_db=world.DEFAULT_DB, simulate=False, gnss_port=None) -> None:
+def run_interactive(scale: int = 3, db_path=None, recorder=None, waypoints="waypoints.json", global_db=world.DEFAULT_DB, simulate=False, gnss_port=None, phone=None, motion_fifo=None, ghost_limit=35., declination=None) -> None:
     """Runs live graphical Pygame simulator on macOS."""
     if pygame is None:
         print("\n[ERROR] Pygame is required for the macOS desktop simulator.")
@@ -2787,9 +2802,14 @@ def run_interactive(scale: int = 3, db_path=None, recorder=None, waypoints="wayp
 
     display = PygameDisplayAdapter(scale=scale)
     from hardware_sensors import LiveSensors, NMEAReader
-    sensors = LiveSensors()
-    reader = NMEAReader(sensors, gnss_port, 9600) if not simulate else None
-    app = SURVIVEXApp(storage_path=waypoints, db_path=db_path, async_search=True, recorder=recorder, handheld=True, global_db=global_db, live_sensors=sensors, live_start=not simulate)
+    from ghost_runtime import GhostRuntime
+    ghost = None if phone or simulate else GhostRuntime(Path(waypoints).parent, motion_fifo, ghost_limit)
+    sensors = phone or LiveSensors()
+    reader = phone or (NMEAReader(sensors, gnss_port, 9600) if not simulate else None)
+    app = SURVIVEXApp(storage_path=waypoints, db_path=db_path, async_search=True, recorder=recorder, handheld=True, global_db=global_db, live_sensors=sensors, live_start=not simulate, ghost=ghost, live_declination=declination)
+    if phone:
+        app.sensor_mode = nav.SensorMode.PHONE
+        app.live_declination = phone.declination
     if simulate:
         app.sim_lat, app.sim_lon = 12.9716, 77.5946
         app.declination_deg = app.sim_mag_heading = 0.0
@@ -2797,8 +2817,6 @@ def run_interactive(scale: int = 3, db_path=None, recorder=None, waypoints="wayp
         app.heading_step = 1
         app.session_starts.clear()
         app.capture_start()
-    if reader:
-        reader.start()
     input_adapter = PygameInputAdapter(app_ref=app)
     clock = pygame.time.Clock()
 
@@ -2806,6 +2824,8 @@ def run_interactive(scale: int = 3, db_path=None, recorder=None, waypoints="wayp
     print("Controls: Click to tap, drag to scroll, or use arrows / Enter / Esc; WASD for GPS; H/L for Heading; M=Mode; G=Fix; T=Stale; Q=Quit.\n")
 
     try:
+        if reader:
+            reader.start()
         dirty = True
         while app.running:
             action = input_adapter.read_action(timeout_sec=0.01)
@@ -2844,8 +2864,21 @@ def main():
     parser.add_argument("--global-db", default=os.environ.get("SURVIVEX_GLOBAL_DB", world.DEFAULT_DB), help="Read-only GeoNames database")
     parser.add_argument("--simulate-gps", action="store_true", help="Developer Bengaluru GPS and compass simulator")
     parser.add_argument("--gnss-port", help="Configured local NMEA serial device")
+    from ghost_runtime import add_options
+    add_options(parser)
+    parser.add_argument("--declination", type=float, help="Verified local east-positive declination for the live device")
     journey.add_options(parser)
+    parser.add_argument('--phone-lan', metavar='IP/PREFIX', help='Developer paired phone bridge on Wi-Fi')
+    parser.add_argument('--phone-cert')
+    parser.add_argument('--phone-key')
+    parser.add_argument('--phone-declination', type=float, help='Verified local east-positive degrees for native magnetic heading')
     args = parser.parse_args()
+    phone = None
+    if args.phone_lan:
+        if not (args.phone_cert and args.phone_key) or args.gnss_port or args.simulate_gps:
+            parser.error('Phone mode needs --phone-cert and --phone-key and a single sensor source')
+        from phone_bridge import PhoneBridge
+        phone = PhoneBridge(args.phone_lan,args.phone_cert,args.phone_key,args.phone_declination)
 
     if args.test:
         success = run_app_tests()
@@ -2855,7 +2888,7 @@ def main():
         run_app_demo(scale=args.scale, step_delay=args.delay)
         sys.exit(0)
 
-    run_interactive(scale=args.scale, db_path=args.db, recorder=journey.configured(args), waypoints=args.waypoints, global_db=args.global_db, simulate=args.simulate_gps, gnss_port=args.gnss_port)
+    run_interactive(scale=args.scale, db_path=args.db, recorder=journey.configured(args), waypoints=args.waypoints, global_db=args.global_db, simulate=args.simulate_gps, gnss_port=args.gnss_port, phone=phone, motion_fifo=args.motion_fifo, ghost_limit=args.ghost_limit, declination=args.declination)
 
 
 if __name__ == "__main__":

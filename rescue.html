@@ -16,7 +16,7 @@
 <section><h2>Event timeline</h2><div class="tools"><select id="filter" aria-label="Filter events"></select><button id="prev">Previous</button><button id="next">Next</button><span id="page"></span></div><ol id="rows"></ol></section></article></main>
 <script>
 'use strict';
-const $=id=>document.getElementById(id), demo='SYNTHETIC TEST DATA', live='LIVE GNSS', sim='SIMULATED', manual='MANUAL COORDINATES';
+const $=id=>document.getElementById(id), demo='SYNTHETIC TEST DATA', live='LIVE GNSS', sim='SIMULATED', manual='MANUAL COORDINATES', phone='PHONE GPS';
 let events=[], doc, request=0, page=0, zoom=1, dx=0, dy=0, drag, segments=[], gaps=[], report='';
 const when=t=>new Date(t*1000).toISOString(), coords=e=>e.data.lat.toFixed(5)+', '+e.data.lon.toFixed(5);
 const num=(v,min,max)=>Number.isFinite(v)&&v>=min&&v<=max;
@@ -31,9 +31,22 @@ async function verify(d){
   if(hash!==row[1])throw Error('Integrity failure at event '+(result.length+1));
   const e=JSON.parse(row[0]);
   requireValue(e.id===d.id&&e.origin===d.origin&&e.seq===result.length+1&&num(e.observed,0,253402300799)&&typeof e.actor==='string'&&typeof e.kind==='string'&&e.data&&Object.getPrototypeOf(e.data)===Object.prototype);
-  const v=e.data,source=s=>[sim,live,manual].includes(s);
-  const actors={startup:'device',shutdown:'device',journey_start:'device',journey_end:'device',destination:'device',mode:'device',sensor:'observation',position:'observation',checkpoint:'observation',screen:'user',request:'user',search:'user',ai_question:'user / unverified AI chat',ai_response:'AI unverified',logging_error:'device'};
+  const v=e.data,source=s=>[sim,live,manual,phone].includes(s);
+  const actors={ghost:'observation',startup:'device',shutdown:'device',journey_start:'device',journey_end:'device',destination:'device',mode:'device',sensor:'observation',position:'observation',checkpoint:'observation',screen:'user',request:'user',search:'user',ai_question:'user / unverified AI chat',ai_response:'AI unverified',logging_error:'device'};
   requireValue(Object.hasOwn(actors,e.kind)&&e.actor===actors[e.kind]);
+  if(e.kind==='ghost'){
+   const modes=['GNSS_ACTIVE','GNSS_DEGRADED','GHOST_ACTIVE','GHOST_DEGRADED','POSITION_UNAVAILABLE','GNSS_REACQUIRING'];
+   const location=(a,b)=>num(a,-90,90)&&num(b,-180,180), positive=x=>Number.isFinite(x)&&x>=0;
+   requireValue(['snapshot','transition','guidance_suspended','gnss_loss','uncertainty','sensor','estimate','correction'].includes(v.event));
+   if(['snapshot','transition','guidance_suspended'].includes(v.event))requireValue(modes.includes(v.mode));
+   if(v.event==='transition')requireValue(modes.includes(v.previous));
+   if(v.event==='sensor')requireValue(typeof v.status==='string'&&v.status.length<=80);
+   if(v.event==='gnss_loss')requireValue(positive(v.age_s));
+   if(['uncertainty','estimate','correction'].includes(v.event))requireValue(positive(v.model_m));
+   if(v.event==='estimate')requireValue(v.source==='PDR'&&location(v.lat,v.lon)&&positive(v.age_s)&&positive(v.distance_m)&&Number.isSafeInteger(v.steps)&&v.steps>=0);
+   if(v.event==='correction')requireValue(v.source===live&&location(v.lat,v.lon)&&positive(v.seconds)&&
+     (v.estimated===null&&v.error_m===null||Array.isArray(v.estimated)&&v.estimated.length===2&&location(...v.estimated)&&positive(v.error_m)));
+  }
   if(e.kind==='position'){
    requireValue(source(v.source)&&num(v.lat,-90,90)&&num(v.lon,-180,180)&&num(v.sample_time,0,253402300799));
    requireValue(v.accuracy_m===null||num(v.accuracy_m,0,1e6));
@@ -41,6 +54,7 @@ async function verify(d){
    requireValue(v.satellites===null||Number.isInteger(v.satellites)&&num(v.satellites,0,99));
    requireValue(v.receiver_utc===null||typeof v.receiver_utc==='string'&&/^\d{6}(?:\.\d{1,6})?$/.test(v.receiver_utc));
    requireValue(v.quality===null||Number.isInteger(v.quality)&&num(v.quality,0,9));
+   if(v.source===phone)requireValue(num(v.accuracy_m,0,30)&&v.accuracy_m>0);
    if(v.source===live)requireValue([1,2,3,4,5].includes(v.quality)&&v.receiver_utc!==null&&v.satellites>=4&&v.hdop>0&&v.hdop<=5);
   }
   if(e.kind==='sensor')requireValue(source(v.source)&&typeof v.valid==='boolean'&&typeof v.heading_available==='boolean'&&typeof v.status==='string');
@@ -73,7 +87,7 @@ function describe(e){return Object.entries(e.data).map(([k,v])=>k+' = '+(v===nul
 function render(){
  const src=$('source').value;
  [segments,gaps]=reconstruct(events,src);
- const all=segments.flat(),valid=events.filter(e=>e.kind==='position'&&e.data.source===(doc.origin===demo?sim:live));
+ const all=segments.flat(),valid=events.filter(e=>e.kind==='position'&&e.data.source===(src===phone?phone:doc.origin===demo?sim:live));
  $('identity').textContent=doc.id;
  for(const [id,event] of [['first',valid[0]],['last',valid.at(-1)]])$(id).textContent=event?coords(event)+(doc.origin===demo?' (synthetic)':''):'None recorded';
  const fixLine=e=>e?coords(e)+' · '+e.data.source+' · observed '+when(e.observed)+' · accuracy '+(e.data.accuracy_m===null?'unknown':'±'+e.data.accuracy_m+' m'):'None recorded';
@@ -113,8 +127,8 @@ async function load(file){
  try{
   requireValue(file&&file.size<=32*1024*1024);const d=JSON.parse(await file.text()),verified=await verify(d);if(ticket!==request)return;
   doc=d;events=verified;page=0;zoom=1;dx=dy=0;
-  const sources=[...new Set(events.filter(e=>e.kind==='position').map(e=>e.data.source))];if(d.origin==='DEVICE'&&!sources.includes(live))sources.unshift(live);
-  $('source').replaceChildren(...sources.map(s=>new Option(s,s)));$('source').value=d.origin===demo?sim:live;
+  const sources=[...new Set(events.filter(e=>e.kind==='position').map(e=>e.data.source))];if(d.origin==='DEVICE'&&!sources.includes(phone)&&!sources.includes(live))sources.unshift(live);
+  $('source').replaceChildren(...sources.map(s=>new Option(s,s)));$('source').value=d.origin===demo?sim:sources.includes(live)?live:sources.includes(phone)?phone:live;
   $('filter').replaceChildren(...['All events',...new Set(events.map(e=>e.kind))].map(s=>new Option(s,s)));
   render();$('review').hidden=false;$('status').textContent=d.origin+' · Hash chain verified · '+d.count+' ordered records';
  }catch(e){if(ticket!==request)return;events=[];doc=null;$('status').className='bad';$('status').textContent='Export rejected · '+e.message}

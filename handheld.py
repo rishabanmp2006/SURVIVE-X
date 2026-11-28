@@ -200,6 +200,7 @@ class Handheld:
             line(9, title, 'large', colors.CYAN, width=236)
             button(250, 2, 66, 33, 'Back', 'back')
 
+        ghost = ui.ghost.engine if ui.ghost and ui.ghost.enabled else None
         rec = ui.recorder
         recording = 'Off'
         if rec and (rec.error or rec.degraded):
@@ -261,6 +262,30 @@ class Handheld:
                        key, ('char', key.lower()))
             row(186, [('A–Z' if numeric else '123', 'keys'), ('Space', ('char', ' ')),
                       ('DEL', 'del'), ('Clear', 'empty'), ('Done', 'done')], 33)
+        elif screen == Screen.NAVIGATION and ghost and ghost.mode.name != 'GNSS_ACTIVE':
+            line(39, ghost.mode.value.replace('_', ' '), 'med', colors.CYAN)
+            age = 0 if ghost.fix_time is None else max(0, ghost.last_tick-ghost.fix_time)
+            warning = ('Checking returning fixes' if ghost.candidate else
+                       'GPS LOST — ESTIMATED POSITION' if ghost.estimate else
+                       'GPS LOST — NO LIVE POSITION' if ghost.trusted else 'Waiting for trusted GNSS')
+            line(57, warning, 'med', colors.AMBER)
+            fixed = (ghost.trusted.lat, ghost.trusted.lon) if ghost.trusted else None
+            line(78, 'Last GNSS   ' + ('%.5f, %.5f' % fixed if fixed else 'unavailable'), 'small')
+            line(92, 'PDR estimate   ' + ('%.5f, %.5f' % ghost.estimate if ghost.estimate else 'unavailable'), 'small')
+            motion_seen = ghost.steps or ghost.gait.last is not None and ghost.health != 'Motion unavailable'
+            duration = f'{age:.0f} s since fix' if fixed else 'No fix yet'
+            progress = f'{ghost.steps} steps / ~{ghost.distance:.1f} m sampled' if fixed and motion_seen else 'Distance unknown'
+            line(106, duration + '   ' + progress, 'small')
+            line(120, f'Stride {ghost.stride:.2f} m   Model radius ' + (f'{ghost.radius:.1f} m' if fixed else 'unknown'), 'small')
+            reliable = ghost.alignment is not None and ghost.gait.heading is not None
+            line(134, ('Course aligned' if reliable else 'HEADING UNRELIABLE') + ' | ' + (ghost.health or 'No motion input'), 'small')
+            if ghost.radius >= ghost.limit:
+                line(148, 'POSITION UNCERTAINTY HIGH', 'small', colors.AMBER)
+            bearing = ghost.bearing(dest)
+            line(164, 'NAVIGATION GUIDANCE SUSPENDED' if bearing is None else f'Est. direct bearing {bearing:.0f}° true', 'med', colors.AMBER)
+            row(184, [('Change' if dest else 'Find dest', 'find'), ('To start', 'startpoint'), ('Nearby', 'near'), ('Save point', 'save')], 34)
+            if not (rec and (rec.error or rec.degraded)) and time.time()-ui.notification_time >= 3:
+                line(220, 'Direct estimate only. Terrain unknown.', 'small', colors.AMBER)
         elif screen == Screen.NAVIGATION:
             display.draw_line(8, 145, 311, 145, EDGE)
             sol = state.to_destination(dest)
@@ -277,26 +302,35 @@ class Handheld:
             if angle is not None:
                 for x,y,dx,dy in ((259,56,0,5),(303,100,-5,0),(259,144,0,-5),(215,100,5,0)):
                     display.draw_line(x,y,x+dx,y+dy,CREAM)
-            display.draw_nav_arrow(259, 100, 40, angle, sol.status.name, arrow_label)
+            preview = ui.live_sensors.experimental_heading() if gps.sensor_mode.name == 'PHONE' and state.true_heading is None else None
+            if preview is not None:
+                # Instrument preview points to browser north, never the destination.
+                display.draw_nav_arrow(259, 100, 40, relative_turn_angle_deg(0,preview), 'OK', 'NORTH')
+            else:
+                display.draw_nav_arrow(259, 100, 40, angle, sol.status.name, arrow_label)
             distance = 'Distance unavailable' if sol.distance_m is None else f'{sol.distance_m / 1000:.2f} km' if sol.distance_m >= 1000 else f'{sol.distance_m:.0f} m'
             line(62, distance, 'huge' if sol.distance_m is not None else 'med', x=12, width=194)
             line(92, 'Bearing ' + ('unavailable' if sol.bearing_deg is None else f'{sol.bearing_deg:.1f}° true'), 'med', x=12, width=200)
-            line(109, arrow_label.replace('_', ' '), 'med', colors.AMBER if angle is None else accent, 12, 202)
+            line(109, f'North preview  {preview:.0f}°' if preview is not None else arrow_label.replace('_', ' '), 'med', colors.AMBER if angle is None else accent, 12, 202)
             line(128, 'Accuracy ' + ('unknown' if gps.accuracy_m is None or not state.has_position else f'±{gps.accuracy_m:g} m'), 'small', x=12, width=200)
-            line(149, gps_status + ' | Compass ' + compass, 'small')
+            line(149, 'PHONE COMPASS — EXPERIMENTAL' if preview is not None else ('GPS REACQUIRED' if ghost and ghost.last_tick-ghost.corrected < 5 else ghost.mode.value if ghost else gps_status) + (' | PHONE COMPASS ' if gps.sensor_mode.name == 'PHONE' else ' | Compass ') + compass, 'small')
             position = f'{gps.lat:+.5f}, {gps.lon:+.5f}' if state.has_position else 'Acquiring GPS'
-            if not state.has_position and ui.last_fix and gps.sensor_mode.name == 'LIVE_GNSS':
+            if not state.has_position and ui.last_fix and gps.sensor_mode.name in ('LIVE_GNSS','PHONE'):
                 position = 'Acquiring GPS | Last: %.4f, %.4f' % ui.last_fix
+            if preview is not None:
+                position = 'PHONE GPS  ' + position
             line(166, position + (f'  Q {gps.fix_quality}' if state.has_position and gps.fix_quality else ''), 'small')
             guidance = 'Straight-line distance and bearing only.' if dest and dest.source == 'GeoNames' else 'Straight line only. Ignores trails and terrain.'
             if not state.has_position:
                 if gps.sensor_mode.name == 'MANUAL':
                     guidance = 'Enter coordinates in Device status or select GPS.'
+                elif gps.sensor_mode.name == 'PHONE' and not gps.has_fix:
+                    guidance = 'Check sharing, precise location and Wi-Fi.'
                 elif gps.sensor_mode.name == 'SIMULATED' and not gps.has_fix:
                     guidance = 'DEMO fix lost. Toggle fix in Device status.'
                 elif state.position_status.name == 'POOR_ACCURACY':
                     guidance = 'Poor GPS accuracy. Wait for a better fix.'
-                elif ui.last_fix and gps.sensor_mode.name == 'LIVE_GNSS':
+                elif ui.last_fix and gps.sensor_mode.name in ('LIVE_GNSS','PHONE'):
                     guidance = 'GPS lost. Last coordinates are historical.'
                 else:
                     guidance = 'Searching for GPS. Check receiver and sky view.'
@@ -468,6 +502,10 @@ class Handheld:
                 if state.compass and state.compass.validate()[0]:
                     line(132, f'Magnetic heading: {state.compass.magnetic_heading_deg:g}°')
                 button(4,145,309,28,'Hold 2s to close device session','power')
+                if ghost:
+                    line(178, f'Stride {ghost.stride:.2f} m | {len(ghost.history)} accepted windows', 'small')
+                    line(196, 'Calibration storage unavailable' if ui.ghost.store.error else
+                         f'Model stride spread {ghost.stride_sigma:.2f} m', 'small', MUTED)
                 if gps.sensor_mode.name == 'SIMULATED':
                     row(174, [('Toggle fix', 'sim_fix'), ('Stale GPS', 'sim_stale'), ('Compass', 'sim_compass')], 42)
             else:
@@ -483,7 +521,7 @@ class Handheld:
                 line(72, 'COMPASS', 'small', accent, 185, 125)
                 line(86, f'{state.true_heading:.0f}° true' if state.true_heading is not None else compass,
                      'large', x=185, width=125)
-                source = 'Demo compass' if gps.sensor_mode.name == 'SIMULATED' else ('Magnetic sensor' if state.compass else 'No sensor input')
+                source = 'PHONE COMPASS' if gps.sensor_mode.name == 'PHONE' else 'Demo compass' if gps.sensor_mode.name == 'SIMULATED' else ('Magnetic sensor' if state.compass else 'No sensor input')
                 line(109, source, 'small', x=185, width=125)
                 row(136, [('Recording ' + recording + '  |  Sensor details', 'sensor_details')], 34)
                 row(176, [('Mode', 'mode'), ('Coordinates', 'coords'), ('Saved places', 'saved')], 40)

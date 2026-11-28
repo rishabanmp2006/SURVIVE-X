@@ -61,7 +61,7 @@ CATEGORY_LABELS = {
 
 @dataclass
 class Place:
-    id: int
+    id: Optional[int]
     name: str
     lat: float
     lon: float
@@ -77,13 +77,21 @@ class Place:
     distance_m: Optional[float] = None
     bearing_deg: Optional[float] = None
 
+    catalog: str = "regional"
+    match_tier: int = 0
+    saved_name: Optional[str] = None
+
+    @property
+    def result_key(self):
+        return self.catalog, self.saved_name or self.id
+
     @property
     def is_test_data(self):
         return self.source == "SYNTHETIC_TEST_FIXTURE"
 
     @property
     def display_name(self):
-        return f"TEST DATA {self.name}" if self.is_test_data else self.name
+        return f"TEST DATA {self.name}" if self.is_test_data and self.catalog != "saved" else self.name
 
     def formatted_distance(self) -> str:
         if self.distance_m is None:
@@ -343,7 +351,7 @@ class PlacesDatabase:
         ]
         results = []
         seen = set()
-        for predicate, params in groups:
+        for tier, (predicate, params) in enumerate(groups):
             sql = "SELECT * FROM places WHERE " + predicate + category_sql
             arguments = params + category_params
             if self.has_aliases:
@@ -354,6 +362,7 @@ class PlacesDatabase:
             def candidates():
                 for row in rows:
                     place = self._row_to_place(row)
+                    place.match_tier = tier
                     if place.id in seen:
                         continue
                     if not nav.validate_wgs84(place.lat, place.lon)[0]:

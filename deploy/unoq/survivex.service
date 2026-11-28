@@ -1,0 +1,36 @@
+[Unit]
+Description=SURVIVE-X Autonomous Navigation and AI System (UNO Q)
+After=network.target arduino-router.service
+Wants=arduino-router.service
+
+[Service]
+Type=simple
+User=arduino
+Group=arduino
+WorkingDirectory=/home/arduino/survivex
+Environment="PYTHONUNBUFFERED=1"
+Environment="SURVIVEX_MODEL=/home/arduino/survivex/models/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+Environment="SURVIVEX_LLAMA_SERVER=/home/arduino/survivex/bin/llama-server"
+Environment="SURVIVEX_GLOBAL_DB=/home/arduino/survivex/data/places_world.db"
+
+ExecStart=/home/arduino/survivex/.venv/bin/python unoq_app.py \
+    --model /home/arduino/survivex/models/qwen2.5-0.5b-instruct-q4_k_m.gguf \
+    --llama-server /home/arduino/survivex/bin/llama-server \
+    --database /home/arduino/survivex/data/places_bengaluru.db \
+    --waypoints /home/arduino/survivex/data/waypoints.json \
+    --global-db /home/arduino/survivex/data/places_world.db \
+    --wireless-port 8888 \
+    --wireless-token SURVIVEX-GNSS-TOKEN-2026 \
+    --record-journey /home/arduino/survivex/data/survivex-journeys.sqlite
+
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=10s
+
+# Sandboxing and Resource Constraints
+LimitNOFILE=4096
+LimitMEMLOCK=infinity
+
+[Install]
+WantedBy=multi-user.target

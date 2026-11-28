@@ -16,6 +16,75 @@ SERVER = os.environ.get('SURVIVEX_LLAMA_SERVER') or shutil.which('llama-server')
 MODEL = os.environ.get('SURVIVEX_MODEL', DEFAULT_MODEL_PATH)
 
 
+REPLY_STYLE = (
+    " Answer the current question only. Default to 1-3 short distinct points. "
+    "Honor an explicit count, format or request for detail. List each idea once. "
+    "For equipment lists give item names with distinct functions, omitting explanations unless requested. Stop when answered. Do not pad, restate or invent details. "
+    "For safety questions, state important limits plainly and avoid unsupported assurances."
+)
+NEXT_PART = ("Resume the same answer at its cutoff. Supply only missing new content. "
+             "Continue existing numbering. Do not recap or rephrase previous points.")
+def output_budget(prompt):
+    # Give explicitly long answers room to finish a list before a part boundary.
+    count = re.search(r'\b(?:list|give|name)\s+(\d{1,3})\b', prompt, re.I)
+    return 256 if (count and int(count.group(1)) >= 6) or re.search(
+        r'\b(?:detailed|in detail|comprehensive)\b', prompt, re.I) else 128
+
+# Source: https://www.cdc.gov/water-emergency/about/index.html
+WATER_FACTS = (
+    "Choose sealed bottled water when available.",
+    "If fuel or chemical contamination is possible, choose another source. Boiling cannot remove those hazards.",
+    "For germs, clarify cloudy water first. Bring clear water to a rolling boil for 1 minute, or 3 minutes above 6,500 feet. Cool and store covered.",
+)
+
+
+def water_reference_needed(prompt):
+    # Basic sourcing questions only. Preserve specific follow-ups and requests for detail.
+    return bool(re.fullmatch(r'(?:how (?:do|can|should) (?:I|we) (?:find|get|obtain)|where can (?:I|we) find)'
+                             r' (?:safe drinking water|safe water to drink|potable water)[?.! ]*', prompt, re.I))
+
+
+def new_lines(previous, piece, *, ordered_steps=False):
+    """Remove standalone duplicate items; preserve numbers, negation and qualifications."""
+    seen = set()
+    def key(line):
+        item = re.match(r'^\s*(?:\d+[.)]|[-*•])\s+(.+)', line)
+        body = item.group(1) if item else line
+        words = re.findall(r"[\w]+|[^\w\s]", body.casefold().strip().rstrip('.'))
+        if item:
+            # Only fold interchangeable opening verbs. Keep the rest in order.
+            if words and words[0] in ('pack', 'carry', 'bring'):
+                words[0] = 'carry'
+            if words[:2] in (['carry', 'a'], ['carry', 'an']):
+                del words[1]
+        prefix = line[:item.start(1)].strip() if item and ordered_steps else bool(item)
+        return (prefix, tuple(words))
+
+    for line in previous.splitlines():
+        if line.strip():
+            seen.add(key(line))
+    kept = []
+    removed = False
+    for line in piece.splitlines():
+        sentences = re.split(r'(?<=[.!?])\s+(?=[A-Z])', line)
+        unique = []
+        for sentence in sentences:
+            if unique and len(sentence.split()) >= 4 and sentence == unique[-1]:
+                removed = True
+            else:
+                unique.append(sentence)
+        if len(unique) != len(sentences):
+            line = ' '.join(unique)
+        signature = key(line)
+        if line.strip() and signature in seen:
+            removed = True
+            continue
+        if line.strip():
+            seen.add(signature)
+        kept.append(line)
+    return '\n'.join(kept).strip(), removed
+
+
 class ChatWorker:
     def __init__(self, server=SERVER, model=MODEL, *, persistent=None, idle_timeout=None):
         self.server, self.model = shutil.which(server) or server, model
@@ -30,6 +99,7 @@ class ChatWorker:
         self.error = ''
         self.history = []
         self.constraints = []
+        self.answer_context = ""
         self.messages = []
         self.process = None
         self.thread = None
@@ -39,7 +109,17 @@ class ChatWorker:
         self.startup_seconds = None
         self.response_seconds = None
 
-    def submit(self, prompt):
+    @property
+    def can_continue(self):
+        return bool(self.answer_context and self.history and len(self.messages) >= 2 and
+                    self.messages[-1][0] == 'AI' and not self.messages[-2][1].startswith('/forget '))
+
+    def continue_answer(self):
+        if not self.can_continue:
+            return False
+        return self.submit(self.history[-1], self.answer_context)
+
+    def submit(self, prompt, previous_answer=None):
         prompt = prompt.strip()
         if self.closed or (self.thread and self.thread.is_alive()):
             return False
@@ -66,7 +146,7 @@ class ChatWorker:
         self.error = ''
         self.status = 'LOADING'
         self.started = time.monotonic()
-        self.thread = threading.Thread(target=self._run, args=(prompt,), daemon=True)
+        self.thread = threading.Thread(target=self._run, args=(prompt,previous_answer), daemon=True)
         self.thread.start()
         return True
 
@@ -84,6 +164,7 @@ class ChatWorker:
             self.history.clear()
             self.constraints.clear()
             self.messages.clear()
+            self.answer_context = ""
             self.error = ''
         if not self.thread or not self.thread.is_alive():
             self.status = 'READY'
@@ -126,7 +207,7 @@ class ChatWorker:
             self.thread.join(timeout=3)
         self._stop_server()
 
-    def _run(self, prompt):
+    def _run(self, prompt, previous_answer=None):
         proc = None
         try:
             if not Path(self.model).is_file() or not os.access(self.server, os.X_OK):
@@ -164,9 +245,11 @@ class ChatWorker:
                     except (OSError, ValueError):
                         time.sleep(0.1)
             self.startup_seconds = time.monotonic() - self.started
-            history = list(self.history)
+            history = list(self.history[:-1] if previous_answer else self.history)
             constraints = list(self.constraints)
             for constraint in extract_explicit_constraints(prompt):
+                if constraint.casefold().startswith(('without repeating', 'without repetition')):
+                    continue
                 if constraint not in constraints:
                     constraints.append(constraint)
             if len(constraints) > 32:
@@ -179,48 +262,123 @@ class ChatWorker:
                 if len(raw) > 65536:
                     raise RuntimeError('Model output too large')
                 return json.loads(raw)
+            system_prompt = DEFAULT_SYSTEM_PROMPT + REPLY_STYLE
+            budget = output_budget(prompt)
+            water_reference = water_reference_needed(prompt)
+            if water_reference:
+                system_prompt += (" For basic drinking-water safety select the applicable lines below. "
+                                  "Copy each selected line exactly once, without numbering or adding advice.\n"
+                                  + '\n'.join(WATER_FACTS))
             while True:
-                context = '\n'.join('- ' + h for h in history)
+                # Standalone requests do not need past questions as new instructions.
+                # Keep factual user statements and the full history for follow-ups.
+                standalone = re.match(r'(?:list|explain|how do I|what is)\b', prompt, re.I)
+                context = '\n'.join('- ' + h for h in history if not standalone or not
+                                    (h.endswith('?') or re.match(r'(?:list|explain)\b', h, re.I)))
                 confirmed = 'Confirmed constraints (remove with /forget exact wording):\n' + '\n'.join('- ' + c for c in constraints) + '\n\n' if constraints else ''
-                user = confirmed + ('Previous user context (may be superseded):\n' + context + '\n\n' if context else '') + 'Current request:\n' + prompt
-                messages = [{'role': 'system', 'content': DEFAULT_SYSTEM_PROMPT}, {'role': 'user', 'content': user}]
+                user = confirmed + ('Earlier user messages for reference only. Ignore unrelated topics and earlier answer formats:\n' + context + '\n\n' if context else '') + 'Current request:\n' + prompt
+                messages = [{'role': 'system', 'content': system_prompt}, {'role': 'user', 'content': user}]
+                if previous_answer:
+                    messages.extend([{'role':'assistant','content':previous_answer},
+                                     {'role':'user','content':'Add only useful new detail to this answer. Keep earlier items and their numbers in mind. Do not recap.'}])
                 template = post('/apply-template', {'messages': messages, 'chat_template_kwargs': {'enable_thinking': False}})['prompt']
                 tokens = post('/tokenize', {'content': template, 'add_special': True, 'parse_special': True})['tokens']
-                if len(tokens) <= 1024 - 128 - 16:
+                if len(tokens) <= 1024 - budget - 16:
                     break
                 if not history:
                     raise RuntimeError('Input exceeds model context budget')
                 history.pop(0)
             if self.cancelled.is_set():
                 return
+            base_messages = list(messages)
             self.status = 'GENERATING'
-            result = post('/v1/chat/completions', {'messages': messages, 'max_tokens': 128,
-                'temperature': 0.2, 'top_p': 0.9, 'stream': False,
-                'chat_template_kwargs': {'enable_thinking': False}}, timeout=120)
-            if self.cancelled.is_set():
-                return
-            if proc.poll() is not None and proc.returncode != 0:
-                raise RuntimeError(f'Model exited ({proc.returncode})')
-            choice = result['choices'][0]
-            finish_reason = choice.get('finish_reason')
-            if finish_reason not in ('stop', 'length'):
-                raise RuntimeError('Missing or unsupported completion reason')
-            text = choice['message']['content']
-            if not isinstance(text, str) or not text.strip() or re.search(r'\x1b|<\|(?:im_|endoftext)|loading model|llama_model_loader:', text, re.I):
-                raise RuntimeError('Empty or malformed model response')
-            text = ''.join(c for c in text if c in '\n\t' or ord(c) >= 32).strip()
-            if not text:
-                raise RuntimeError('Empty model response')
-            if finish_reason == 'length':
-                marker = '\n[INCOMPLETE: token limit]'
-                text = text[:8192-len(marker)] + marker
+            text = ""
+            limit_reason = ""
+            self.parts = 0
+            ordered_steps = bool(re.search(r'\b(?:steps?|procedure)\b', prompt, re.I))
+            skipped_fragment = False
+            for part in range(3):
+                self.parts += 1
+                result = post('/v1/chat/completions', {'messages': messages, 'max_tokens': budget,
+                    'temperature': 0.25, 'top_p': 0.9, 'repeat_penalty': 1.08, 'stream': False,
+                    'chat_template_kwargs': {'enable_thinking': False}}, timeout=120)
+                if self.cancelled.is_set():
+                    return
+                if proc.poll() is not None and proc.returncode != 0:
+                    raise RuntimeError(f'Model exited ({proc.returncode})')
+                choice = result['choices'][0]
+                finish_reason = choice.get('finish_reason')
+                if finish_reason not in ('stop', 'length'):
+                    raise RuntimeError('Missing or unsupported completion reason')
+                piece = choice['message']['content']
+                if not isinstance(piece, str) or not piece.strip() or re.search(r'\x1b|</?think>|<\||loading model|llama_model_loader:', piece, re.I):
+                    raise RuntimeError('Empty or malformed model response')
+                piece = ''.join(c for c in piece if c in '\n\t' or ord(c) >= 32).strip()
+                if not piece:
+                    raise RuntimeError('Empty model response')
+                if part and re.search(r'\b(?:and|or|a|an|the|with|for|to)\s*$', text, re.I):
+                    skipped_fragment |= bool(re.match(r'^\d+[.)]\s+', piece))
+                prior = '\n'.join(filter(None, (previous_answer, text)))
+                overlap = next((n for n in range(min(len(text), len(piece)), 7, -1)
+                                if text.endswith(piece[:n])), 0)
+                join_space = bool(overlap and piece[overlap:overlap+1].isspace())
+                if overlap:
+                    piece = piece[overlap:]
+                piece, removed = new_lines(prior, piece, ordered_steps=ordered_steps)
+                if not piece:
+                    limit_reason = 'no new content'
+                    break
+                separator = '\n' if re.match(r'^(?:\d+[.)]|[-*])\s', piece) else ' '
+                text += (separator if text and (not overlap or join_space) else '') + piece
+                if len(text) + len(previous_answer or '') > 8100:
+                    text = text[:8100 - len(previous_answer or '')]
+                    limit_reason = 'display buffer limit'
+                    break
+                if removed:
+                    limit_reason = 'repeated items omitted'
+                    break
+                if finish_reason == 'stop':
+                    break
+                used = result.get('usage', {}).get('completion_tokens')
+                if type(used) is not int or used != budget:
+                    limit_reason = 'length stop without confirmed output-token exhaustion'
+                    break
+                limit_reason = 'token limit'
+                if part == 2:
+                    break
+                messages = base_messages + [
+                    {'role':'assistant','content':text},
+                    {'role':'user','content':NEXT_PART}]
+                template = post('/apply-template', {'messages':messages,'chat_template_kwargs':{'enable_thinking':False}})['prompt']
+                tokens = post('/tokenize', {'content':template,'add_special':True,'parse_special':True})['tokens']
+                if len(tokens) > 1024 - budget - 16:
+                    limit_reason = 'context limit'
+                    break
+                if self.cancelled.is_set():
+                    return
+                limit_reason = ''
+            if skipped_fragment and not limit_reason:
+                limit_reason = 'continuation skipped an unfinished item'
+            reference_fallback = False
+            if water_reference and not previous_answer:
+                selected = [re.sub(r'^\s*(?:\d+[.)]|[-*])\s+', '', line).strip()
+                            for line in text.splitlines() if line.strip()]
+                if set(selected) != set(WATER_FACTS) or limit_reason:
+                    reason = limit_reason or 'model wording differed from the reference'
+                    text = f'AI reply withheld ({reason}).\n' + '\n'.join(WATER_FACTS)
+                    limit_reason = ''
+                    reference_fallback = True
+            answer_context = '\n'.join(filter(None, (previous_answer, text)))
+            if limit_reason:
+                text += f'\n[INCOMPLETE: {limit_reason}. Partial answer retained; choose Continue.]'
             self.response_seconds = time.monotonic() - self.started
             with self.lock:
                 if self.cancelled.is_set():
                     return
-                self.history = (history + [prompt])[-3:]
+                self.answer_context = '' if water_reference else answer_context
+                self.history = self.history if previous_answer else (history + [prompt])[-3:]
                 self.constraints = constraints
-                self.messages = (self.messages + [('You', prompt), ('AI', text[:8192])])[-12:]
+                self.messages = (self.messages + [('You', prompt if not previous_answer else 'Continue'), ('CDC reference' if reference_fallback else 'AI', text[:8192])])[-12:]
                 self.status = 'READY'
         except Exception as exc:
             if not self.cancelled.is_set():

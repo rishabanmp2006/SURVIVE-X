@@ -154,17 +154,18 @@ class Recorder:
                 self.losses[kind] = self.losses.get(kind, 0) + 1
                 return False
             if len(self.pending.queue) >= self.pending.maxsize:
-                routine = next((v for v in self.pending.queue if v[1] in ('position', 'checkpoint')), None)
-                if kind not in ('position', 'checkpoint') and routine is not None:
-                    self.pending.queue.remove(routine)
-                    self.retry_checkpoint = True
-                    lost = routine[1]
-                else:
-                    lost = kind
+                # Shed reconstruction telemetry before original journey evidence.
+                victim = next((v for v in self.pending.queue if v[1] == 'ghost'), None) if kind != 'ghost' else None
+                if victim is None and kind not in ('ghost', 'position', 'checkpoint'):
+                    victim = next((v for v in self.pending.queue if v[1] in ('position', 'checkpoint')), None)
+                lost = victim[1] if victim else kind
                 self.losses[lost] = self.losses.get(lost, 0) + 1
                 self.degraded = 'Events dropped: ' + str(sum(self.losses.values()))
-                if lost == kind and (routine is None or kind in ('position', 'checkpoint')):
+                if victim is None:
                     return False
+                self.pending.queue.remove(victim)
+                if lost in ('position', 'checkpoint'):
+                    self.retry_checkpoint = True
             self.pending.queue.append(item)
             self.pending.not_empty.notify()
         return True

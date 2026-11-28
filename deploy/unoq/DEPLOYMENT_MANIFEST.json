@@ -1,0 +1,119 @@
+{
+  "project": "SURVIVE-X",
+  "target": "Arduino UNO Q (ABX00162)",
+  "platform": "Linux Debian 13.2 (Kernel 6.16.7-unoq, ARM64) + STM32U585 MCU",
+  "installation_path": "/home/arduino/survivex",
+  "storage_partition": "/home/arduino (18.2 GiB available)",
+  "required_files": [
+    {
+      "path": "app.py",
+      "type": "python",
+      "description": "Main application controller, screen state machine and search loop"
+    },
+    {
+      "path": "unoq_app.py",
+      "type": "python",
+      "description": "Headless target entry point, single owner of WirelessGNSSReceiver and Router Bridge"
+    },
+    {
+      "path": "navigation.py",
+      "type": "python",
+      "description": "Great-circle, bearing, declination, and geofence computation engine"
+    },
+    {
+      "path": "hardware_sensors.py",
+      "type": "python",
+      "description": "Thread-safe sensor ingestion, NMEA parser, accuracy extraction and compass cache"
+    },
+    {
+      "path": "wireless_gnss.py",
+      "type": "python",
+      "description": "Dual-mode TCP/UDP wireless GNSS bridge receiver and watchdog"
+    },
+    {
+      "path": "ghost_mode.py",
+      "type": "python",
+      "description": "AUPPR dead-reckoning engine with hardened 5-fix consensus override"
+    },
+    {
+      "path": "ghost_runtime.py",
+      "type": "python",
+      "description": "State transition manager and motion sample queue interface"
+    },
+    {
+      "path": "journey.py",
+      "type": "python",
+      "description": "Cryptographically hashed, append-only SQLite black-box incident journal"
+    },
+    {
+      "path": "places.py",
+      "type": "python",
+      "description": "Spatial query engine for local SQLite gazetteers"
+    },
+    {
+      "path": "global_places.py",
+      "type": "python",
+      "description": "Worldwide GeoNames FTS5 gazetteer query engine"
+    },
+    {
+      "path": "unoq_bridge.py",
+      "type": "python",
+      "description": "Arduino Router Bridge RPC client translating Profile 3 display commands"
+    },
+    {
+      "path": "ai_worker.py",
+      "type": "python",
+      "description": "Threaded client for local llama-server SLM guidance"
+    },
+    {
+      "path": "handheld.py",
+      "type": "python",
+      "description": "ILI9341 display layout, bounding boxes, text formatters and touch targets"
+    },
+    {
+      "path": "data/places_bengaluru.db",
+      "type": "sqlite",
+      "sha256": "5bb3f449bcca35aef1950e861aa6e2d854c1518e452e248b1c4bc37417050bca",
+      "size_bytes": 2469888,
+      "description": "Regional Bengaluru offline emergency POI database"
+    },
+    {
+      "path": "data/places.db",
+      "type": "sqlite",
+      "sha256": "5e9c5f7baa7237c287a699b14d3a76e0884a19eb8fa6a056d67f56dac6d910e3",
+      "size_bytes": 40960,
+      "description": "Baseline fallback POI database"
+    },
+    {
+      "path": "models/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "type": "gguf",
+      "size_bytes": 397838624,
+      "source_url": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "description": "Quantized offline Small Language Model for survival Q&A"
+    },
+    {
+      "path": "unoq_sketch/unoq_sketch.ino",
+      "type": "firmware",
+      "fqbn": "arduino:zephyr:unoq",
+      "description": "STM32U585 companion firmware driving ILI9341 SPI TFT and rotary encoder"
+    },
+    {
+      "path": "deploy/unoq/survivex.service",
+      "type": "systemd",
+      "description": "Unified production systemd unit running unoq_app.py"
+    }
+  ],
+  "excluded_patterns": [
+    "*.DS_Store",
+    "__pycache__/",
+    "*.pyc",
+    ".git/",
+    ".venv/",
+    "node_modules/",
+    "*.log",
+    "*.tmp",
+    "presentation/",
+    "android-phone/.gradle/",
+    "android-phone/build/"
+  ]
+}

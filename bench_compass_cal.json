@@ -1,0 +1,16 @@
+{
+  "schema": 2,
+  "sensor": "QMC5883P",
+  "provenance": "physically measured preliminary bench calibration",
+  "is_calibrated": true,
+  "offset_x": 189.5,
+  "offset_y": -31.0,
+  "offset_z": -26.5,
+  "scale_x": 0.9451,
+  "scale_y": 0.9150,
+  "scale_z": 1.1778,
+  "reverse_x": false,
+  "reverse_y": true,
+  "reverse_z": false,
+  "mounting_offset_deg": -131.2
+}

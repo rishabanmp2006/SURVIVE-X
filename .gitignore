@@ -12,3 +12,16 @@ __pycache__/
 waypoints.json
 .env
 .env.*
+
+# Private store created by the handheld Journey Log
+survivex-journeys.sqlite*
+
+# Generated offline GeoNames index
+/places_world.db
+/.world-build-*/
+/geonames-sources/
+/places_world.db.gz
+
+# Local backups and presentation assets
+/backups/
+/presentation/

@@ -30,12 +30,16 @@ def display_text(text):
 
 class TFTDisplay(DisplayAdapter):
     """GFX classic font has a measured six-pixel advance and eight-pixel height."""
-    def __init__(self):
+    def __init__(self, handheld=False):
+        self.handheld = handheld
         self.ops = []
         self.background = Colors.BG
 
     def measure_text(self, text, size='med'):
-        return 6 * len(display_text(text))
+        return 6 * self.font_scale(size) * len(display_text(text))
+
+    def font_scale(self, size):
+        return 2 if self.handheld and size in ("large", "huge") else 1
 
     def wrap_text(self, text, width, size='med'):
         # Preserve line breaks while applying fallback before measuring.
@@ -44,7 +48,7 @@ class TFTDisplay(DisplayAdapter):
     def clear(self, color=Colors.BG):
         self.ops = []
         self.background = color
-        if rgb565(color):
+        if color is not None:
             self.ops.append(['r', 0, 0, 320, 240, rgb565(color), None])
 
     def draw_rect(self, x, y, w, h, color, border_color=None, border_width=1, border_radius=0):
@@ -56,9 +60,10 @@ class TFTDisplay(DisplayAdapter):
 
     def draw_text(self, x, y, text, size='med', color=None, style='NORMAL'):
         text = display_text(text)
-        text = text[:max(0, (320-x)//6)]
-        if text and y <= 232:
-            self.ops.append(['t', x, y, 1, rgb565(color or Colors.TEXT_WHITE), text])
+        scale = self.font_scale(size)
+        text = text[:max(0, (320-x)//(6*scale))]
+        if text and y + 8*scale <= 240:
+            self.ops.append(['t', x, y, scale, rgb565(color or Colors.TEXT_WHITE), text])
 
     def draw_circle(self, cx, cy, radius, color, width=0):
         # The v1 navigation replay remains the authoritative arrow renderer.
@@ -99,7 +104,7 @@ class ProtocolEncoder:
             'profile': 2}, now)
 
     def frame(self, app, now=0):
-        display = TFTDisplay()
+        display = TFTDisplay(handheld=bool(getattr(app, "handheld", None)))
         app.render(display)
         lines = [compact(op) for op in display.ops]
         if not lines or len(lines) > MAX_CHUNKS or any(len(line.encode()) > MAX_PAYLOAD for line in lines):
@@ -237,10 +242,10 @@ class IncrementalEncoder(ProtocolEncoder):
         self.pending = None
         self.acknowledged = 0
 
-    def hello(self, now=0):
+    def hello(self, now=0, controls=False):
         return self.packet('hello', {'width':320, 'height':240, 'color':'RGB565',
             'font':'gfx-classic-6x8-ascii', 'max_payload':160, 'watchdog_ms':1000,
-            'profile':3}, now)
+            'profile':3, 'controls':bool(controls)}, now)
 
     def acknowledge(self, frame_id):
         if self.pending and self.pending[0] == frame_id:
@@ -257,7 +262,7 @@ class IncrementalEncoder(ProtocolEncoder):
     def frame(self, app, now=0):
         if self.pending:
             raise ValueError('frame awaiting acknowledgment')
-        display = TFTDisplay()
+        display = TFTDisplay(handheld=bool(getattr(app, "handheld", None)))
         app.render(display)
         screen = ('AI_CHAT' if app.current_screen in (Screen.ASSISTANT_INFO, Screen.AI_KEYBOARD)
                   else 'HOME' if app.current_screen == Screen.HOME

@@ -1,0 +1,284 @@
+"""SURVIVE-X Compass Calibration & Diagnostics Framework.
+
+Provides hard-iron bias offset correction, soft-iron scaling, raw sample collection,
+quality validation, and persistent JSON storage for 3-axis magnetometers (e.g., QMC5883P).
+
+CRITICAL SAFETY RULES:
+1. Tilt compensation is NOT claimed or performed without a physically validated accelerometer.
+2. The compass is NEVER marked calibrated until the operator completes physical calibration.
+3. Uncalibrated or unreliable heading suspends directional guidance while allowing
+   GNSS-only geodetic navigation to function normally.
+"""
+import json
+import math
+import os
+import tempfile
+from pathlib import Path
+from typing import Dict, Optional, Tuple
+
+import navigation as nav
+
+
+class CompassCalibrator:
+    """Manages raw magnetic vectors, hard-iron offsets, calibration quality, and persistence."""
+
+    def __init__(self, cal_file: Optional[Path] = None):
+        self.cal_file = Path(cal_file) if cal_file else None
+        self.is_calibrated = False
+        self.sample_count = 0
+        self.offset_x = 0.0
+        self.offset_y = 0.0
+        self.offset_z = 0.0
+        self.scale_x = 1.0
+        self.scale_y = 1.0
+        self.scale_z = 1.0
+        self.reverse_x = False
+        self.reverse_y = False
+        self.reverse_z = False
+        self.mounting_offset_deg = 0.0
+        self.sensor = "QMC5883P"
+        self.provenance = "uncalibrated"
+        self.min_x = float("inf")
+        self.max_x = float("-inf")
+        self.min_y = float("inf")
+        self.max_y = float("-inf")
+        self.min_z = float("inf")
+        self.max_z = float("-inf")
+        self.last_raw = (0.0, 0.0, 0.0)
+        self.last_heading: Optional[float] = None
+
+        if self.cal_file and self.cal_file.is_file():
+            self.load(self.cal_file)
+
+    def add_sample(self, x: float, y: float, z: float) -> Tuple[Optional[float], bool]:
+        """
+        Ingests a raw 3-axis magnetometer sample.
+        Updates bounding envelope for calibration.
+        Returns:
+            (heading_deg, is_calibrated)
+            where heading_deg is in [0.0, 360.0) magnetic degrees.
+            If not calibrated, returns uncalibrated heading and is_calibrated=False.
+        """
+        if not (nav.finite_number(x) and nav.finite_number(y) and nav.finite_number(z)):
+            return None, False
+
+        self.last_raw = (float(x), float(y), float(z))
+        self.sample_count += 1
+        self.min_x = min(self.min_x, x)
+        self.max_x = max(self.max_x, x)
+        self.min_y = min(self.min_y, y)
+        self.max_y = max(self.max_y, y)
+        self.min_z = min(self.min_z, z)
+        self.max_z = max(self.max_z, z)
+
+        return self.measure(x, y, z)
+
+    def calibrated_vector(self, x: float, y: float, z: float) -> Optional[Tuple[float, float, float]]:
+        """Returns hard-iron and soft-iron corrected 3-axis vector (xc, yc, zc) if calibrated."""
+        if not all(nav.finite_number(v) for v in (x, y, z)):
+            return None
+        if not self.is_calibrated:
+            return (float(x), float(y), float(z))
+        xc = (float(x) - self.offset_x) * self.scale_x * (-1.0 if self.reverse_x else 1.0)
+        yc = (float(y) - self.offset_y) * self.scale_y * (-1.0 if self.reverse_y else 1.0)
+        zc = (float(z) - self.offset_z) * self.scale_z * (-1.0 if self.reverse_z else 1.0)
+        return (xc, yc, zc)
+
+    def measure(self, x: float, y: float, z: float) -> Tuple[Optional[float], bool]:
+        """Measure a horizontal vector without modifying the calibration envelope."""
+        if not all(nav.finite_number(v) for v in (x, y, z)):
+            return None, False
+        self.last_raw = (float(x), float(y), float(z))
+        vec = self.calibrated_vector(x, y, z)
+        if vec is None:
+            self.last_heading = None
+            return None, False
+        xc, yc, _ = vec
+        if xc == 0.0 and yc == 0.0:
+            self.last_heading = None
+            return None, False
+        offset = self.mounting_offset_deg if self.is_calibrated else 0.0
+        self.last_heading = (math.degrees(math.atan2(yc, xc)) + offset) % 360.0
+        return self.last_heading, self.is_calibrated
+
+    def validate_calibration(self) -> Tuple[bool, str]:
+        """Validates whether accumulated samples satisfy calibration quality requirements."""
+        if self.sample_count < 24:
+            return False, f"Insufficient samples: {self.sample_count} < 24 (rotate device in 360° figure-8)"
+        span_x = self.max_x - self.min_x
+        span_y = self.max_y - self.min_y
+        if span_x < 80.0 or span_y < 80.0:
+            return False, f"Insufficient field span: dx={span_x:.1f}, dy={span_y:.1f} (min 80 counts required)"
+        ratio = min(span_x, span_y) / max(span_x, span_y)
+        if ratio < 0.35:
+            return False, f"Asymmetric magnetic field distortion (ratio {ratio:.2f} < 0.35)"
+        return True, "Calibration quality verified"
+
+    def complete_calibration(self) -> Tuple[bool, str]:
+        """Finalizes hard-iron offsets and soft-iron scaling factors from accumulated samples."""
+        valid, msg = self.validate_calibration()
+        if not valid:
+            self.is_calibrated = False
+            return False, msg
+
+        self.offset_x = (self.max_x + self.min_x) / 2.0
+        self.offset_y = (self.max_y + self.min_y) / 2.0
+        self.offset_z = (self.max_z + self.min_z) / 2.0
+
+        span_x = (self.max_x - self.min_x) / 2.0
+        span_y = (self.max_y - self.min_y) / 2.0
+        avg_span = (span_x + span_y) / 2.0
+        self.scale_x = avg_span / span_x if span_x > 0 else 1.0
+        self.scale_y = avg_span / span_y if span_y > 0 else 1.0
+        self.scale_z = 1.0
+        self.reverse_x = False
+        self.reverse_y = False
+        self.reverse_z = False
+        self.mounting_offset_deg = 0.0
+        self.provenance = "operator horizontal rotation"
+        self.is_calibrated = True
+
+        if self.cal_file:
+            self.save(self.cal_file)
+        return True, "Calibration completed successfully"
+
+    def save(self, path: Path):
+        """Persists calibration parameters atomically to JSON."""
+        target_path = Path(path)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "schema": 2,
+            "sensor": self.sensor,
+            "provenance": self.provenance,
+            "is_calibrated": self.is_calibrated,
+            "mounting_offset_deg": float(self.mounting_offset_deg),
+            "offset_x": float(self.offset_x),
+            "offset_y": float(self.offset_y),
+            "offset_z": float(self.offset_z),
+            "scale_x": float(self.scale_x),
+            "scale_y": float(self.scale_y),
+            "scale_z": float(self.scale_z),
+            "reverse_x": bool(self.reverse_x),
+            "reverse_y": bool(self.reverse_y),
+            "reverse_z": bool(self.reverse_z),
+        }
+        with tempfile.NamedTemporaryFile(mode="w", dir=target_path.parent, delete=False) as tmp:
+            try:
+                json.dump(data, tmp, indent=2, allow_nan=False)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                tmp.close()
+                os.replace(tmp.name, target_path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+
+    def load(self, path: Path) -> bool:
+        """Validate the complete profile before applying any parameter."""
+        self.reset()
+        try:
+            target_path = Path(path)
+            if not target_path.is_file():
+                return False
+            data = json.loads(target_path.read_text())
+            if not isinstance(data, dict) or data.get("is_calibrated") is not True:
+                return False
+
+            # Backward-compatible upgrade for unversioned / Schema 1 files
+            if "schema" not in data or data.get("schema") == 1:
+                if "sample_count" in data:
+                    count = data["sample_count"]
+                    if type(count) is not int or count < 24:
+                        return False
+                    spans = []
+                    for axis in "xyz":
+                        lo = data.get("min_" + axis, float("nan"))
+                        hi = data.get("max_" + axis, float("nan"))
+                        if not all(nav.finite_number(v) for v in (lo, hi)) or hi < lo:
+                            return False
+                        spans.append(hi - lo)
+                    if min(spans[:2]) < 80.0 or (min(spans[:2]) / max(spans[:2])) < 0.35:
+                        return False
+                data.setdefault("sensor", "QMC5883P")
+                data.setdefault("provenance", "legacy horizontal calibration")
+                data.setdefault("reverse_x", False)
+                data.setdefault("reverse_y", False)
+                data.setdefault("reverse_z", False)
+                data.setdefault("mounting_offset_deg", 0.0)
+                data.setdefault("scale_z", 1.0)
+                data.setdefault("offset_z", 0.0)
+                data["schema"] = 2
+
+            if (type(data["schema"]) is not int or data["schema"] != 2 or data["sensor"] != self.sensor
+                    or not isinstance(data["provenance"], str) or not data["provenance"].strip()):
+                return False
+
+            params = {"provenance": data["provenance"]}
+            for axis in "xyz":
+                for prefix in ("offset_", "scale_", "reverse_"):
+                    key = prefix + axis
+                    if key not in data:
+                        return False
+                    value = data[key]
+                    if prefix == "reverse_":
+                        if type(value) is not bool:
+                            return False
+                    elif prefix == "scale_":
+                        if not nav.finite_number(value) or not (0 < value <= 65535):
+                            return False
+                    elif prefix == "offset_":
+                        if not nav.finite_number(value) or not (-32768 <= value <= 32767):
+                            return False
+                    params[key] = value
+
+            angle = data.get("mounting_offset_deg", 0.0)
+            if not nav.finite_number(angle) or abs(angle) > 360.0:
+                return False
+
+            self.reset()
+            self.__dict__.update(params, mounting_offset_deg=float(angle), is_calibrated=True)
+            return True
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            self.reset()
+            return False
+
+    def reset(self):
+        """Resets calibration state and sample envelope."""
+        self.is_calibrated = False
+        self.sample_count = 0
+        self.offset_x = 0.0
+        self.offset_y = 0.0
+        self.offset_z = 0.0
+        self.scale_x = 1.0
+        self.scale_y = 1.0
+        self.scale_z = 1.0
+        self.reverse_x = False
+        self.reverse_y = False
+        self.reverse_z = False
+        self.mounting_offset_deg = 0.0
+        self.min_x = float("inf")
+        self.max_x = float("-inf")
+        self.min_y = float("inf")
+        self.max_y = float("-inf")
+        self.min_z = float("inf")
+        self.max_z = float("-inf")
+        self.provenance = "uncalibrated"
+        self.last_heading = None
+
+    def diagnostics(self) -> Dict:
+        """Returns magnetic heading diagnostics dictionary."""
+        span_x = (self.max_x - self.min_x) if self.max_x > self.min_x else 0.0
+        span_y = (self.max_y - self.min_y) if self.max_y > self.min_y else 0.0
+        return {
+            "calibrated": self.is_calibrated,
+            "provenance": self.provenance,
+            "samples": self.sample_count,
+            "last_raw": self.last_raw,
+            "heading_deg": round(self.last_heading, 1) if self.last_heading is not None else None,
+            "offset": (round(self.offset_x, 1), round(self.offset_y, 1), round(self.offset_z, 1)),
+            "scale": (round(self.scale_x, 3), round(self.scale_y, 3)),
+            "scale_z": round(self.scale_z, 3),
+            "reverse": (self.reverse_x, self.reverse_y, self.reverse_z),
+            "mounting_offset_deg": round(self.mounting_offset_deg, 1),
+            "span_x": round(span_x, 1),
+            "span_y": round(span_y, 1),
+        }

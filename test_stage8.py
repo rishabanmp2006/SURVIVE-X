@@ -71,6 +71,22 @@ class JourneyTest(unittest.TestCase):
         self.assertNotIn('private',str(events))
         self.assertTrue(any(e['kind']=='sensor' and not e['data']['valid'] for e in events))
 
+    def test_displayed_reference_obeys_ai_text_consent(self):
+        for consent in (False, True):
+            with self.subTest(consent=consent):
+                rec = j.Recorder(self.path, ai=consent)
+                ui = SURVIVEXApp(str(self.root/'wp'), str(self.root/'places.db'), recorder=rec)
+                try:
+                    ui.ai_record_session = rec.id
+                    ui.ai.messages = [('CDC reference', 'displayed reference text')]
+                    ui.tick()
+                finally:
+                    ui.close()
+                responses = [e for e in self.read(rec) if e['kind'] == 'ai_response']
+                self.assertEqual(len(responses), int(consent))
+                if consent:
+                    self.assertEqual(responses[0]['actor'], 'CDC reference')
+
     def test_abrupt_exit_restart_and_retention(self):
         code="""import os,sys,time,sqlite3
 from journey import Recorder

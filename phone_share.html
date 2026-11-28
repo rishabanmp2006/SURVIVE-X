@@ -1,0 +1,125 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SURVIVE-X phone sensors</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#080808;color:#faf6f0}body{max-width:32rem;margin:auto;padding:1.3rem}
+h1,h2{letter-spacing:-.035em;margin:.4em 0}p{line-height:1.45;color:#d3ccc5}section{margin-top:1.3rem;border-top:1px solid #51433a;padding-top:.6rem}
+button{font:inherit;font-weight:650;background:#ff8146;color:#14100d;border:0;border-radius:.6rem;padding:.75rem 1rem;margin-right:.3rem}
+button:disabled{background:#292622;color:#afa89f}pre{background:#201c19;color:#ffe0ce;white-space:pre-wrap;border-radius:.6rem;padding:.9rem;font:14px/1.6 monospace}
+</style><h1>Phone GPS</h1>
+<p>Share position with the paired Mac while this page is visible. Compass testing is optional.</p>
+<button id="start">Start sharing</button> <button id="stop" disabled>Stop</button>
+<p id="status" role="status">Sharing off</p>
+<section><h2>Compass diagnostics</h2><p>Point the top edge of the current screen forward. Hold the phone nearly flat. Preview only.</p>
+<button id="compass" disabled>Start compass test</button><pre id="diag"></pre></section>
+<script>
+const token=location.hash.slice(1), label=document.querySelector('#status'), start=document.querySelector('#start'), stop=document.querySelector('#stop');
+history.replaceState(null,'','/');
+let epoch=0, session='', seq=0, fix=null, watch=null, timer=null;
+const compass=document.querySelector('#compass'), diag=document.querySelector('#diag');
+let testing=false, observation=null, reason='Start GPS sharing first.', ack='', interval=null;
+const within=(v,lo,hi)=>Number.isFinite(v)&&v>=lo&&v<=hi;
+const screenAngle=()=>screen.orientation?.angle ?? window.orientation;
+const fmt=x=>Number.isFinite(x)?x.toFixed(1)+'°':'—';
+function derive(e,screenDeg){
+  const {alpha:a,beta:b,gamma:g}=e, web=Number.isFinite(e.webkitCompassHeading);
+  if(!web && e.absolute!==true && ![a,b,g].some(Number.isFinite))return {why:"Browser provided no orientation readings."};
+  if(!web && e.absolute!==true)return {why:'Compass unavailable — browser provides relative rotation only.'};
+  if(![0,90,180,270,-90].includes(screenDeg))return {why:'Screen orientation unavailable.'};
+  if(!within(b,-35,35)||!within(g,-35,35))return {why:'Hold phone flat; tilt missing or excessive.'};
+  if(web){
+    if(screenDeg!==0)return {why:'Use portrait for WebKit heading.'};
+    if((e.webkitCompassHeading<0||e.webkitCompassHeading>=360)||Number.isFinite(e.webkitCompassAccuracy)&&e.webkitCompassAccuracy<0)
+      return {why:'WebKit reports invalid heading or accuracy.'};
+    return {degrees:e.webkitCompassHeading,source:'webkitCompassHeading'};
+  }
+  if(!within(a,0,360))return {why:'Missing or invalid absolute alpha.'};
+  // Project the screen-top vector onto east/north after intrinsic Z-X-Y rotations.
+  const rad=Math.PI/180,t=screenDeg*rad, x=Math.cos(g*rad)*Math.sin(t);
+  const y=Math.cos(b*rad)*Math.cos(t)+Math.sin(b*rad)*Math.sin(g*rad)*Math.sin(t);
+  return {degrees:((Math.atan2(x,y)/rad-a)%360+360)%360,source:e.type};
+}
+function drawDiag(){
+  const o=observation, age=o?(Date.now()/1000-o.time):null;
+  const verdict=o?.degrees!=null?(age>3?'Rejected: stale sample':ack||'Experimental sample; awaiting Mac'):reason;
+  diag.textContent=[
+    'Absolute event API: '+('ondeviceorientationabsolute' in window?'present':'not advertised'),
+    'Orientation API: '+(typeof DeviceOrientationEvent!=='undefined'?'present':'not advertised'),
+    'Event: '+(o?.type||'waiting')+'  '+(o?.absolute?'absolute':o?'relative':''),
+    'α '+fmt(o?.alpha)+'   β '+fmt(o?.beta)+'   γ '+fmt(o?.gamma),
+    'Screen angle: '+fmt(screenAngle()), 'Heading: '+fmt(o?.degrees),
+    'Reference: '+(o?.degrees!=null?'browser north / unverified':'unavailable'),
+    'Accuracy: '+(Number.isFinite(o?.accuracy)?fmt(o.accuracy):'not reported'),
+    'Calibration: not reported', 'Age: '+(age!=null?Math.max(0,age).toFixed(1)+' s':'—'),verdict].join('\n');
+}
+function onOrientation(e){
+  if(!testing)return;
+  const derived=derive(e,screenAngle());
+  const stamp=(performance.timeOrigin+e.timeStamp)/1000;
+  const age=Date.now()/1000-stamp;
+  if(!Number.isFinite(age)||age < -0.01||age>3||(observation && stamp<observation.time))return;
+  // Chrome may dispatch both streams. Prefer recent absolute events.
+  if(!e.absolute && derived.source!=='webkitCompassHeading' && observation?.absolute
+     && observation.degrees!=null && stamp-observation.time<1)return;
+  observation={...derived,type:e.type,alpha:e.alpha,beta:e.beta,gamma:e.gamma,absolute:e.absolute===true||derived.source==='webkitCompassHeading',
+               accuracy:e.webkitCompassAccuracy,time:stamp};
+  reason=derived.why||'';if(derived.why)ack='';drawDiag();
+}
+function clearOrientation(){
+  testing=false;observation=null;ack='';clearInterval(interval);
+  for(const name of ['deviceorientationabsolute','deviceorientation'])window.removeEventListener(name,onOrientation);
+}
+function rotated(){observation=null;ack='';reason='Screen rotated; waiting for fresh sample.';drawDiag();}
+screen.orientation?.addEventListener('change',rotated);
+window.addEventListener('orientationchange',rotated);
+compass.onclick=async()=>{
+  const id=epoch;compass.disabled=true;
+  try{
+    if(typeof DeviceOrientationEvent==='undefined')throw Error('Orientation API unavailable.');
+    if(typeof DeviceOrientationEvent.requestPermission==='function' &&
+       await DeviceOrientationEvent.requestPermission(true)!=='granted')throw Error('Compass permission denied.');
+    if(id!==epoch)return;
+    testing=true;reason='Waiting for orientation events…';
+    for(const name of ['deviceorientationabsolute','deviceorientation'])window.addEventListener(name,onOrientation);
+    interval=setInterval(drawDiag,400);
+  }catch(e){if(id===epoch){reason=e.message;compass.disabled=false;}}
+  drawDiag();
+};
+drawDiag();
+async function post(path,data) {
+  const r=await fetch(path,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(data), keepalive:true});
+  if(!r.ok) throw Error('Pairing or timestamp rejected. Check clocks and restart.');
+  return r.json();
+}
+function halt(msg) {
+  ++epoch;clearOrientation();compass.disabled=true;reason=msg;drawDiag();clearTimeout(timer);if(watch!==null) navigator.geolocation.clearWatch(watch);
+  if(session) post('/stop',{session}).catch(()=>{});
+  watch=null;session='';fix=null;start.disabled=false;stop.disabled=true;label.textContent=msg;
+}
+start.onclick=async()=>{
+  if(!token || !isSecureContext || !navigator.geolocation) return halt('Open the complete trusted HTTPS pairing URL.');
+  const id=++epoch;start.disabled=true;stop.disabled=false;
+  try {
+    const paired=await post('/start',{});
+    if(id!==epoch) {await post('/stop',paired);return;}
+    session=paired.session;seq=0;compass.disabled=false;reason='Ready to test compass.';drawDiag();
+    watch=navigator.geolocation.watchPosition(p=>{
+      if(id===epoch) fix={lat:p.coords.latitude,lon:p.coords.longitude,accuracy:p.coords.accuracy,time:p.timestamp/1000};
+    },e=>{if(id===epoch){fix=null;if(e.code===1) halt('Location permission denied.');}},
+    {enableHighAccuracy:true,maximumAge:0,timeout:9000});
+    async function send(){
+      if(id!==epoch)return;
+      try{
+        const sent=Date.now()/1000, o=observation;
+        const preview=testing && o?.degrees!=null && sent-o.time<=3 ? {degrees:o.degrees,absolute:true,source:o.source,time:o.time}:null;
+        const result=await post('/sample',{session,seq:++seq,sent,position:fix,heading:null,preview});
+        if(id===epoch){ack=preview?(result.previewAccepted?'Mac accepted · EXPERIMENTAL':'Mac rejected preview; check clocks') : '';drawDiag();}
+        if(id===epoch){label.textContent=fix && Date.now()/1000-fix.time<=10?'Sharing location · accuracy ±'+Math.round(fix.accuracy)+' m':'Waiting for fresh location';timer=setTimeout(send,750);}
+      }catch(e){if(id===epoch)halt(e.message);}
+    }
+    send();
+  }catch(e){if(id===epoch)halt(e.message);}
+};
+stop.onclick=()=>halt('Sharing stopped');
+document.onvisibilitychange=()=>{if(document.hidden)halt('Sharing paused. Tap Start to resume.');};
+window.onpagehide=()=>halt('Sharing stopped');
+</script></html>

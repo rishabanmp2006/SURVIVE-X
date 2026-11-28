@@ -30,12 +30,12 @@ def open_serial(path):
     return fd
 
 
-def run(port, db, waypoints, scale):
+def run(port, db, waypoints, scale, handheld=False, global_db=None):
     fd = open_serial(port)
     device = None
     display = None
     try:
-        device = app.SURVIVEXApp(storage_path=waypoints, db_path=db, async_search=True)
+        device = app.SURVIVEXApp(storage_path=waypoints, db_path=db, async_search=True, handheld=handheld, global_db=global_db if handheld else None)
         display = app.PygameDisplayAdapter(scale=scale)
         inputs = app.PygameInputAdapter(app_ref=device)
         def new_session():
@@ -129,5 +129,7 @@ if __name__ == '__main__':
     parser.add_argument('--waypoints', required=True, help='Explicit waypoint file path')
     parser.add_argument('--db', help='Read-only places database')
     parser.add_argument('--scale', type=int, default=3, choices=(1, 2, 3, 4))
+    parser.add_argument('--touch-ui', action='store_true', help='Use the handheld layout and desktop touch simulation')
+    parser.add_argument('--global-db', default=os.environ.get('SURVIVEX_GLOBAL_DB', app.world.DEFAULT_DB))
     args = parser.parse_args()
-    run(args.port, args.db, args.waypoints, args.scale)
+    run(args.port, args.db, args.waypoints, args.scale, args.touch_ui, args.global_db)

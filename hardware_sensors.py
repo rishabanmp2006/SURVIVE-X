@@ -1,4 +1,5 @@
 """Bounded host-side sensor ingestion; hardware-specific readers supply samples."""
+from dataclasses import replace
 import math
 import re
 import threading
@@ -20,10 +21,12 @@ class LiveSensors:
         self._line = bytearray()
         self._overflow = False
         self._receiver_time = None
+        self._accuracy_sample = None
 
     def disconnect_gnss(self):
         with self.lock:
             self._gps = None
+            self._accuracy_sample = None
             self._receiver_time = None
             self._receiver_monotonic = None
             self._reacquiring = True
@@ -42,6 +45,8 @@ class LiveSensors:
 
     def compass(self):
         with self.lock:
+            if self._compass and not nav.fresh_sample(self._compass.timestamp, self.clock(), 2.0):
+                self._compass = None
             return self._compass
 
     def compass_sample(self, magnetic_heading, calibrated, timestamp=None):
@@ -98,6 +103,31 @@ class LiveSensors:
         result = degree + minutes/60
         return -result if hemisphere in ('S','W') else result
 
+    def _with_receiver_accuracy(self, reading):
+        if self._accuracy_sample:
+            stamp, lat, lon, accuracy, received = self._accuracy_sample
+            if (float(stamp) == float(reading.receiver_utc)
+                    and 0 <= self.monotonic()-received <= 1
+                    and nav.haversine_distance_m(reading.lat, reading.lon, lat, lon) <= 1.5):
+                return replace(reading,accuracy_m=max(accuracy,reading.accuracy_m or 0.))
+        return reading
+
+    def _pubx_accuracy(self, fields):
+        # u-blox 6 protocol §21.2. The auxiliary message cannot create or refresh a fix.
+        if (len(fields) not in (21,22) or fields[20] != '0' or len(fields)==22 and fields[21] != ''
+                or fields[8] not in ('G3','D3')
+                or not re.fullmatch(r'[0-9]{6}(?:\.[0-9]{1,6})?',fields[2])
+                or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?',fields[9])):
+            return
+        lat = self._coordinate(fields[3],fields[4],2)
+        lon = self._coordinate(fields[5],fields[6],3)
+        accuracy = float(fields[9])
+        if not 0 < accuracy <= 1000000:
+            return
+        self._accuracy_sample = fields[2],lat,lon,accuracy,self.monotonic()
+        if self._gps and self._receiver_monotonic is not None and self.monotonic()-self._receiver_monotonic <= 1:
+            self._gps = self._with_receiver_accuracy(self._gps)
+
     def _parse_gga(self, line):
         text = line.decode('ascii')
         if not text.startswith('$') or text.count('*') != 1:
@@ -111,6 +141,9 @@ class LiveSensors:
         if value != int(checksum, 16):
             raise ValueError('checksum mismatch')
         fields = content.split(',')
+        if fields[:2] == ['PUBX','00']:
+            self._pubx_accuracy(fields)
+            return False
         if len(fields[0]) != 5 or fields[0][2:] != 'GGA':
             return False
         if not re.fullmatch(r'[0-9]', fields[6]):
@@ -126,7 +159,7 @@ class LiveSensors:
         hour, minute, second = int(stamp[:2]), int(stamp[2:4]), float(stamp[4:])
         if hour > 23 or minute > 59 or not 0 <= second < 60:
             raise ValueError('invalid receiver time')
-        receiver_time = hour*3600 + minute*60 + second
+        receiver_time = round(hour*3600 + minute*60 + second, 3)
         lat = self._coordinate(fields[2],fields[3],2)
         lon = self._coordinate(fields[4],fields[5],3)
         if not re.fullmatch(r'[0-9]{1,2}', fields[7]) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', fields[8]):
@@ -136,7 +169,9 @@ class LiveSensors:
         if satellites is None or satellites < 4 or hdop is None or not math.isfinite(hdop) or not 0 < hdop <= 5:
             self._gps = None
             return False
-        altitude = float(fields[9]) if fields[9] and fields[10]=='M' else None
+        altitude_msl = float(fields[9]) if fields[9] and fields[10]=='M' else None
+        geoid_sep = float(fields[11]) if len(fields) > 11 and fields[11] and len(fields) > 12 and fields[12]=='M' else None
+        altitude_ellipsoid = round(altitude_msl + geoid_sep, 3) if altitude_msl is not None and geoid_sep is not None else altitude_msl
         if satellites is not None and not 0 <= satellites <= 99:
             raise ValueError('invalid satellite count')
         now_mono = self.monotonic()
@@ -144,9 +179,25 @@ class LiveSensors:
             self._receiver_time = None
             self._reacquiring = True
             self._gps = None
+        sentence_name = fields[0]
+        provenance = "NATIVE_GNGGA" if sentence_name == 'GNGGA' else ("RECONSTRUCTED_GPGGA" if sentence_name == 'GPGGA' else f"NATIVE_{sentence_name}")
         if self._receiver_time is not None:
             progress = (receiver_time - self._receiver_time) % 86400
-            if progress == 0 or progress > 43200:
+            if progress < 0.05 or progress > 43200:
+                if (progress < 0.05 and provenance == "NATIVE_GNGGA"
+                        and self._gps is not None and getattr(self._gps, 'provenance', None) == "RECONSTRUCTED_GPGGA"):
+                    reading = nav.GPSReading(
+                        lat, lon, altitude_msl, self.clock(), True, self._gps.accuracy_m, hdop, satellites,
+                        nav.SensorMode.LIVE_GNSS, stamp, quality,
+                        altitude_msl_m=altitude_msl, altitude_ellipsoid_m=altitude_ellipsoid,
+                        geoid_sep_m=geoid_sep, provenance=provenance
+                    )
+                    with self.lock:
+                        self._gps = self._with_receiver_accuracy(reading)
+                        self._receiver_time = receiver_time
+                        self._receiver_monotonic = now_mono
+                        self.gnss_state = "valid"
+                    return True
                 return False
         if self._reacquiring:
             self._receiver_time = receiver_time
@@ -155,10 +206,14 @@ class LiveSensors:
             self.gnss_state = "reacquiring"
             self._gps = None
             return False
-        reading = nav.GPSReading(lat,lon,altitude,self.clock(),True,None,hdop,satellites,
-                                 nav.SensorMode.LIVE_GNSS, stamp, quality)
+        reading = nav.GPSReading(
+            lat, lon, altitude_msl, self.clock(), True, None, hdop, satellites,
+            nav.SensorMode.LIVE_GNSS, stamp, quality,
+            altitude_msl_m=altitude_msl, altitude_ellipsoid_m=altitude_ellipsoid,
+            geoid_sep_m=geoid_sep, provenance=provenance
+        )
         with self.lock:
-            self._gps = reading
+            self._gps = self._with_receiver_accuracy(reading)
             self._receiver_time = receiver_time
             self._receiver_monotonic = now_mono
             self.gnss_state = "valid"
@@ -194,7 +249,17 @@ class NMEAReader:
         while not self.stopped.is_set():
             fd = None
             try:
-                fd = os.open(self.path, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+                path = self.path
+                if not path:
+                    from pathlib import Path
+                    candidates = [p for p in Path('/dev/serial/by-id').glob('*')
+                                  if 'u-blox' in p.name.lower() or 'ublox' in p.name.lower()]
+                    if len(candidates) != 1:
+                        self.error = 'Waiting for a unique GNSS device or configured serial port'
+                        self.stopped.wait(1)
+                        continue
+                    path = candidates[0]
+                fd = os.open(path, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
                 attrs = termios.tcgetattr(fd)
                 attrs[0] = attrs[1] = attrs[3] = 0
                 attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL

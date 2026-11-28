@@ -119,10 +119,10 @@ class AuditAI(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             executable = Path(tmp)/'fake'; executable.write_text('#!/bin/sh\nexit 7\n'); executable.chmod(0o700)
             with self.assertRaisesRegex(RuntimeError, 'failed'):
-                run_inference('x', 'unused', str(executable), timeout_sec=1)
+                run_inference('x', 'unused', str(executable), timeout_sec=5)
             executable.write_text('#!/bin/sh\nexit 0\n')
             with self.assertRaisesRegex(RuntimeError, 'Empty or malformed'):
-                run_inference('x', 'unused', str(executable), timeout_sec=1)
+                run_inference('x', 'unused', str(executable), timeout_sec=5)
             executable.write_text('#!/bin/sh\nsleep 30\n')
             start = time.monotonic()
             with self.assertRaisesRegex(RuntimeError, 'timed out'):

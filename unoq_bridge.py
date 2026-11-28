@@ -5,6 +5,7 @@ exercised with an injected mock without installing the Arduino target SDK.
 """
 import json
 import queue
+import re
 import threading
 import time
 import uuid
@@ -17,9 +18,23 @@ MAX_TRANSACTION_RECORDS = 130
 
 
 class BridgeLink:
-    def __init__(self, bridge_factory=None, clock=time.monotonic):
+    def __init__(self, bridge_factory=None, clock=time.monotonic, calibrator=None, sensor_only=False):
+        self.sensor_only = sensor_only
+        self.compass_lock = threading.Lock()
+        self.latest_compass = None
+        self.compass_seq = 0
+        self.compass_sample_count = 0
+        self.last_backup_sample_count = 0
+        self.confirmed = False
+        self.sensors = None
         self.clock = clock
+        self.latest_telemetry = None
         self.bridge_factory = bridge_factory or self._official_bridge
+        if calibrator is None:
+            from compass_calibration import CompassCalibrator
+            self.calibrator = CompassCalibrator()
+        else:
+            self.calibrator = calibrator
         self.events = queue.Queue(maxsize=128)
         self.work = queue.Queue(maxsize=1)
         self.stop = threading.Event()
@@ -42,21 +57,82 @@ class BridgeLink:
 
     def _event(self, kind, session, frame_id, action, seq):
         # RPC handler performs no nested Bridge calls and never blocks.
-        if (kind not in ('ack', 'resync', 'action', 'boot') or not isinstance(session,str)
+        max_action_len = 32 if kind in ('compass', 'resync') else 16
+        if (kind not in ('ack', 'resync', 'action', 'touch', 'boot', 'compass') or not isinstance(session,str)
                 or len(session)>23 or type(frame_id) is not int or not 0 <= frame_id <= 0xffffffff
                 or type(seq) is not int or not 0 < seq <= 0xffffffff
-                or not isinstance(action,str) or len(action)>16):
+                or not isinstance(action,str) or len(action)>max_action_len):
             return False
+        if kind=='touch':
+            match=re.fullmatch(r'(down|move|up),([0-9]{1,3}),([0-9]{1,3})',action)
+            if not match or int(match[2])>=320 or int(match[3])>=240:
+                return False
+        if kind == 'compass':
+            if not re.fullmatch(r'-?[0-9]{1,5}(?:,-?[0-9]{1,5}){2}', action):
+                return False
+            axes = tuple(map(int, action.split(',')))
+            if not any(axes) or any(v < -32768 or v > 32767 for v in axes):
+                return False
+            with self.compass_lock:
+                if self.encoder and (not self.active or session != self.encoder.session):
+                    return False
+                if seq <= self.compass_seq or (self.latest_compass and seq <= self.latest_compass[1]):
+                    return False
+                self.latest_compass = session, seq, frame_id, axes, self.clock()
+            return True
         try:
-            self.events.put_nowait(('event', kind, session, frame_id, action, seq))
+            self.events.put_nowait(('event', kind, session, frame_id, action, seq, self.clock()))
             return True
         except queue.Full:
             # A dropped event makes the displayed baseline uncertain.
             self.stop.set()
             return False
 
+    def _transmit_records(self, bridge, records, timeout=5.0):
+        for r_idx, record in enumerate(records):
+            raw = record.encode('ascii')
+            if len(raw) > MAX_RECORD_BYTES:
+                raise ValueError('record exceeds receiver buffer')
+            pieces = [raw[i:i+PART_BYTES].decode('ascii') for i in range(0, len(raw), PART_BYTES)]
+            for index, piece in enumerate(pieces):
+                accepted = False
+                last_status = None
+                reject_attempts = 0
+                deadline = self.clock() + timeout
+                while self.clock() < deadline:
+                    try:
+                        res = bridge.call('sx_part', index, len(pieces), piece, timeout=0.5)
+                        if res is True or (isinstance(res, str) and res.startswith('OK')):
+                            accepted = True
+                            last_status = res
+                            break
+                        last_status = res
+                        if isinstance(res, str) and res == 'ERR:BUSY':
+                            time.sleep(0.015)
+                            continue
+                        elif isinstance(res, str) and res.startswith('ERR:'):
+                            raise RuntimeError(f'MCU rejected fragment [{index}/{len(pieces)}]: {res}')
+                        elif res is False:
+                            reject_attempts += 1
+                            if reject_attempts >= 3:
+                                raise RuntimeError(f'MCU rejected fragment [{index}/{len(pieces)}]: returned false')
+                    except Exception as exc:
+                        if 'MCU rejected fragment' in str(exc):
+                            raise
+                        last_status = str(exc)
+                        reject_attempts += 1
+                        if reject_attempts >= 3:
+                            raise RuntimeError(f'MCU rejected fragment [{index}/{len(pieces)}]: {last_status}')
+                    time.sleep(0.010)
+                if not accepted:
+                    raise RuntimeError(f'MCU rejected fragment [{index}/{len(pieces)}]: {last_status or "transmission deadline exceeded"}')
+            if r_idx < len(records) - 1:
+                time.sleep(0.005)
+        self.events.put(('sent',))
+
     def _worker(self):
         bridge = None
+        last_telemetry_poll = 0.0
         try:
             bridge = self.bridge_factory()
             bridge.provide('sx_event', self._event)
@@ -66,42 +142,81 @@ class BridgeLink:
                     continue
                 self.events.put(('connected',))
                 while not self.stop.is_set():
+                    now_t = time.monotonic()
+                    if self.sensor_only and (now_t - last_telemetry_poll >= 2.0):
+                        last_telemetry_poll = now_t
+                        try:
+                            t_res = bridge.call('sx_mag_telemetry', timeout=0.3)
+                            if isinstance(t_res, str) and (t_res.startswith('{') or t_res.startswith('OK')):
+                                self.events.put(('telemetry', t_res))
+                        except Exception:
+                            pass
+
                     try:
-                        records = self.work.get(timeout=0.25)
+                        records = self.work.get(timeout=0.1)
                     except queue.Empty:
                         continue
                     try:
-                        for record in records:
-                            raw = record.encode('ascii')
-                            if len(raw)>MAX_RECORD_BYTES:
-                                raise ValueError('record exceeds receiver buffer')
-                            pieces = [raw[i:i+PART_BYTES].decode('ascii') for i in range(0,len(raw),PART_BYTES)]
-                            for index,piece in enumerate(pieces):
-                                if bridge.call('sx_part', index, len(pieces), piece, timeout=0.5) is not True:
-                                    raise RuntimeError('MCU rejected fragment')
-                        self.events.put(('sent',))
+                        if isinstance(records, tuple) and records and records[0] == 'sensor_heartbeat':
+                            _, session, tick = records
+                            heartbeat_ok = False
+                            try:
+                                res = bridge.call('sx_sensor_heartbeat', session, tick, timeout=0.5)
+                                if isinstance(res, str) and res.startswith('OK'):
+                                    self.events.put(('sensor_ack', session, tick, res))
+                                    self.events.put(('sent',))
+                                    heartbeat_ok = True
+                            except Exception:
+                                pass
+                            if not heartbeat_ok:
+                                if self.encoder and self.encoder.baseline is None:
+                                    fallback = [self.encoder.hello(tick)]
+                                elif self.encoder:
+                                    fallback = [self.encoder.packet('ping', {'frame_id': 0}, tick)]
+                                else:
+                                    fallback = [json.dumps({'v': 1, 'kind': 'ping', 'session': session, 't_ms': tick, 'body': {'frame_id': 0}})]
+                                self._transmit_records(bridge, fallback)
+                        else:
+                            self._transmit_records(bridge, records)
                     except Exception as exc:
-                        self.events.put(('failed',str(exc)[:160]))
+                        self.events.put(('failed', str(exc)[:160]))
                         self.stop.wait(0.5)
                         break
         except Exception as exc:
-            try: self.events.put_nowait(('failed',str(exc)[:160]))
+            try: self.events.put_nowait(('failed', str(exc)[:160]))
             except queue.Full: pass
         finally:
             if bridge is not None:
                 try: bridge.disconnect()
                 except Exception: pass
 
+    def _clear_compass(self):
+        self.confirmed = False
+        self.last_backup_sample_count = 0
+        with self.compass_lock:
+            self.latest_compass = None
+            self.compass_seq = 0
+        if self.sensors:
+            self.sensors.disconnect_compass()
+
     def _new_session(self):
+        self._clear_compass()
+        self.touch_seq = 0
+        self.touch_frame = None
         self.encoder = IncrementalEncoder('sx-' + uuid.uuid4().hex[:16])
         self.actions = ActionReceiver()
         self.active = True
         self.dirty = True
         self.last_contact = self.last_send = self.clock()
-        self._send([self.encoder.hello()])
+        if self.sensor_only:
+            self._send(('sensor_heartbeat', self.encoder.session, int(self.clock() * 1000) & 0xffffffff))
+        else:
+            self._send([self.encoder.hello(int(self.clock() * 1000) & 0xffffffff, controls=True)])
 
     def _send(self, records):
-        if self.sending or not records or len(records)>MAX_TRANSACTION_RECORDS:
+        if self.sending or not records:
+            return False
+        if isinstance(records, (list, tuple)) and len(records) > MAX_TRANSACTION_RECORDS:
             return False
         try:
             self.work.put_nowait(records)
@@ -113,6 +228,7 @@ class BridgeLink:
 
     def update(self, app, dirty=False):
         """Called by the app loop; all RPC calls execute on the worker thread."""
+        self.sensors = getattr(app, "live_sensors", None)
         self.dirty = self.dirty or dirty
         while True:
             try: event = self.events.get_nowait()
@@ -129,20 +245,88 @@ class BridgeLink:
             elif kind == 'failed':
                 self.connected = False
                 self.active = self.sending = False
+                self._clear_compass()
                 self.error = event[1]
+            elif kind == 'sensor_ack':
+                session, tick, res = event[1], event[2], event[3]
+                if self.encoder and session == self.encoder.session:
+                    self.confirmed = True
+                    self.last_contact = self.clock()
+                    try:
+                        parts = res.split(',')
+                        if len(parts) >= 6:
+                            valid_cnt = int(parts[1])
+                            age_ms = int(parts[2])
+                            x, y, z = int(parts[3]), int(parts[4]), int(parts[5])
+                        elif len(parts) >= 5:
+                            valid_cnt = int(parts[1])
+                            age_ms = 0
+                            x, y, z = int(parts[2]), int(parts[3]), int(parts[4])
+                        else:
+                            valid_cnt = 0
+                            age_ms = 999999
+                            x, y, z = 0, 0, 0
+
+                        # Require genuinely new sample count and bounded sample age <= 1500ms
+                        if (valid_cnt > self.last_backup_sample_count and
+                                age_ms <= 1500 and
+                                (x or y or z) and self.sensors):
+                            self.last_backup_sample_count = valid_cnt
+                            with self.compass_lock:
+                                if self.latest_compass is None:
+                                    heading, calibrated = self.calibrator.measure(x, y, z)
+                                    if heading is not None:
+                                        base_time = self.sensors.clock() if hasattr(self.sensors, 'clock') else time.time()
+                                        sample_time = base_time - (age_ms / 1000.0)
+                                        self.sensors.compass_sample(heading, calibrated, sample_time)
+                                        self.compass_sample_count += 1
+                    except Exception:
+                        pass
+            elif kind == 'telemetry':
+                self.latest_telemetry = event[1]
             elif kind == 'event' and self.encoder:
-                _, event_kind, session, frame_id, action, seq = event
+                _, event_kind, session, frame_id, action, seq, received = event
                 if event_kind == 'ack' and session == self.encoder.session:
+                    self.confirmed = True
                     self.encoder.acknowledge(frame_id)
                     self.last_contact = self.clock()
                 elif event_kind in ('resync','boot'):
-                    if event_kind == 'resync' and action == 'WAITING FOR FRAME':
-                        continue
+                    if event_kind == 'resync':
+                        if action == 'WAITING FOR FRAME':
+                            self.confirmed = True
+                            continue
+                        elif action in ('WAITING FOR FULL', 'FRAME REJECTED', 'CRC MISMATCH', 'CHUNK COUNT MISMATCH'):
+                            self.confirmed = True
+                            self.encoder.baseline = None
+                            self.encoder.pending = None
+                            self.dirty = True
+                            continue
                     # Do not interrupt an in-flight transaction. Reconnect after
                     # it finishes so old fragments cannot contaminate a session.
+                    self._clear_compass()
                     self.active = False
                     self.dirty = True
-                elif event_kind == 'action':
+                elif event_kind == 'touch' and not self.sensor_only and self.active and session == self.encoder.session and app.handheld:
+                    if seq <= self.touch_seq:
+                        continue
+                    phase,x,y=action.split(',')
+                    self.touch_seq=seq
+                    if phase=='down':
+                        self.touch_frame=None
+                        app.handheld.press=None
+                        if frame_id==self.encoder.acknowledged and not self.encoder.pending:
+                            self.touch_frame=frame_id
+                    # Press feedback may already be in flight at release.
+                    if (self.clock()-received > .5 or not self.touch_frame or
+                            frame_id not in (self.touch_frame,self.encoder.acknowledged)):
+                        app.handheld.press=None
+                        self.touch_frame=None
+                        continue
+                    app.handheld.contact(phase,int(x),int(y),received)
+                    self.dirty=True
+                    if phase=='up':
+                        self.touch_frame=None
+                elif event_kind == 'action' and not self.sensor_only:
                     try:
                         line=json.dumps({'v':1,'session':'adapter','seq':seq,'kind':'action',
                                          'body':{'action':action}})
@@ -151,18 +335,48 @@ class BridgeLink:
                     except (ValueError, KeyError):
                         pass
         if self.stop.is_set():
+            self._clear_compass()
             self.active = False
             if not self.error: self.error = 'Bridge event queue overflow or stopped'
             return
         if self.connected and not self.active and not self.sending and self.encoder:
             self._new_session()
+        if self.active and self.confirmed and self.sensors:
+            with self.compass_lock:
+                sample, self.latest_compass = self.latest_compass, None
+                if sample and sample[0] == self.encoder.session:
+                    self.compass_seq = sample[1]
+            if sample and sample[0] == self.encoder.session:
+                # MCU echoes the host monotonic tick of the last processed record.
+                # This bounds transport + mailbox delay without synchronized clocks.
+                age_ms = (int(self.clock()*1000) - sample[2]) & 0xffffffff
+                received_age = (self.clock() - sample[4]) if len(sample) > 4 else 0.0
+                if age_ms <= 1500 and received_age <= 1.5:
+                    heading, calibrated = self.calibrator.measure(*sample[3])
+                    if heading is None:
+                        self.sensors.disconnect_compass()
+                    else:
+                        base_time = self.sensors.clock() if hasattr(self.sensors, 'clock') else time.time()
+                        self.sensors.compass_sample(heading, calibrated, base_time - age_ms/1000.0)
+                        self.compass_sample_count += 1
+                else:
+                    self.sensors.disconnect_compass()
         if not self.active or self.sending or not self.encoder:
             return
         now = self.clock()
+        if self.sensor_only:
+            if now-self.last_contact > 4:
+                self._clear_compass()
+                self._new_session()
+            elif now-self.last_send >= .4:
+                tick = int(now * 1000) & 0xffffffff
+                self._send(('sensor_heartbeat', self.encoder.session, tick))
+            return
         if ((self.encoder.pending and now-self.last_send>4) or
                 (self.encoder.baseline and now-self.last_contact>4)):
+            self._clear_compass()
             self._new_session()
-        elif self.dirty and not self.encoder.pending:
+        elif self.dirty and self.confirmed and not self.encoder.pending:
             packets = self.encoder.frame(app,int(now*1000)&0xffffffff)
             if packets:
                 self._send(packets)
@@ -170,6 +384,17 @@ class BridgeLink:
         elif self.encoder.baseline and not self.encoder.pending and now-self.last_send>=0.4:
             self._send([self.encoder.ping(int(now*1000)&0xffffffff)])
 
+    def get_magnetometer_telemetry(self):
+        if not self.latest_telemetry:
+            return None
+        if isinstance(self.latest_telemetry, dict):
+            return self.latest_telemetry
+        try:
+            return json.loads(self.latest_telemetry)
+        except Exception:
+            return self.latest_telemetry
+
     def close(self):
         self.stop.set()
+        self._clear_compass()
         self.thread.join(timeout=3)

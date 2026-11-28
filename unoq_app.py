@@ -34,47 +34,174 @@ def check_runtime(server, model):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--model',required=True)
-    parser.add_argument('--llama-server',required=True)
-    parser.add_argument('--database',required=True)
+    parser.add_argument('--model')
+    parser.add_argument('--llama-server')
+    parser.add_argument('--database', default=str(Path(__file__).with_name('places.db')), help='Places database (default: places.db)')
+    parser.add_argument('--navigation-only', action='store_true', help='Run without AI model or inference server')
+    parser.add_argument('--terminal-diag', action='store_true', help='Run terminal diagnostic loop without graphical display bridge')
+    parser.add_argument('--compass-calibration', type=Path, help='Explicit QMC5883P calibration JSON')
     parser.add_argument('--waypoints',required=True)
     parser.add_argument('--declination',type=float,help='verified local east-positive magnetic declination in degrees')
     parser.add_argument('--gnss-port',help='explicit GNSS NMEA serial device, if installed')
     parser.add_argument('--gnss-baud',type=int,default=9600)
     parser.add_argument('--check',action='store_true',help='validate configured files and llama-server options, then exit')
+    parser.add_argument('--global-db', default=os.environ.get('SURVIVEX_GLOBAL_DB', Path(__file__).with_name('places_world.db')),
+                        help='Read-only GeoNames database')
+    parser.add_argument('--no-wireless-gnss', action='store_true', help='Disable background wireless GNSS bridge receiver')
+    parser.add_argument('--wireless-port', type=int, default=8888, help='Wireless GNSS TCP listening port')
+    parser.add_argument('--wireless-token', default='SURVIVEX-GNSS-TOKEN-2026', help='Wireless GNSS authentication token')
+    parser.add_argument('--wireless-gateway', help='Explicit Android hotspot gateway IP')
+    from ghost_runtime import GhostRuntime, add_options
+    add_options(parser)
     journey.add_options(parser)
     args=parser.parse_args()
+    if args.declination is not None and not -180 <= args.declination <= 180:
+        parser.error("--declination must be finite and within ±180 degrees")
+    if not (args.navigation_only or args.terminal_diag) and not (args.model and args.llama_server):
+        parser.error("--model and --llama-server are required unless --navigation-only is set")
     if args.check:
         try:
-            check_runtime(args.llama_server,args.model)
+            if not args.navigation_only:
+                check_runtime(args.llama_server,args.model)
             if not Path(args.database).is_file(): raise ValueError('Places database does not exist')
         except ValueError as exc:
             print(f'Preflight failed: {exc}',file=sys.stderr)
             return 1
-        print('Files and llama-server options passed preflight; model loading has not been tested.')
+        if Path(args.global_db).is_file():
+            import contextlib
+            import sqlite3
+            from global_places import Gazetteer
+            try:
+                with contextlib.closing(Gazetteer(args.global_db)) as gazetteer:
+                    print('Worldwide GeoNames snapshot:', gazetteer.retrieved)
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                print(f'Worldwide search unavailable: {exc}', file=sys.stderr)
+        else:
+            print(f'Worldwide index missing: {args.global_db}. Regional search is available.', file=sys.stderr)
+        print('Navigation files passed preflight.' if args.navigation_only else 'Files and llama-server options passed preflight; model loading has not been tested.')
         return 0
     if not Path(args.database).is_file():
         print('Places database does not exist',file=sys.stderr)
         return 1
-    os.environ['SURVIVEX_MODEL']=args.model
-    os.environ['SURVIVEX_LLAMA_SERVER']=args.llama_server
+    if not args.navigation_only:
+        os.environ['SURVIVEX_MODEL']=args.model
+        os.environ['SURVIVEX_LLAMA_SERVER']=args.llama_server
     import navigation
     from app import SURVIVEXApp
     from hardware_sensors import LiveSensors, NMEAReader
     from unoq_bridge import BridgeLink
-    sensors=LiveSensors()
-    reader=NMEAReader(sensors,args.gnss_port,args.gnss_baud) if args.gnss_port else None
-    ui=SURVIVEXApp(storage_path=args.waypoints,db_path=args.database,async_search=True,
-                    live_sensors=sensors,live_declination=args.declination,recorder=journey.configured(args))
-    ui.sensor_mode=navigation.SensorMode.LIVE_GNSS
-    link=BridgeLink()
-    if reader: reader.start()
+    from wireless_gnss import WirelessGNSSReceiver
+    from sensor_sources import SensorSources
+    from compass_calibration import CompassCalibrator
+    from types import SimpleNamespace
+    cal_file = args.compass_calibration
+    if not cal_file:
+        candidate = Path(__file__).with_name("compass_cal.json")
+        if candidate.is_file():
+            cal_file = candidate
+    calibration = CompassCalibrator(cal_file)
+    if args.compass_calibration and not calibration.is_calibrated:
+        print("Compass calibration unavailable or invalid; steering suspended.", file=sys.stderr)
+    sensors=SensorSources()
+    reader=NMEAReader(sensors.physical,args.gnss_port,args.gnss_baud)
+    wireless_receiver = None
+    if not args.no_wireless_gnss:
+        wireless_receiver = WirelessGNSSReceiver(
+            sensors.wireless, port=args.wireless_port, token=args.wireless_token,
+            target_host=args.wireless_gateway
+        )
+        wireless_receiver.start()
     running=True
     def stop(_signum,_frame):
         nonlocal running
         running=False
     signal.signal(signal.SIGTERM,stop)
     signal.signal(signal.SIGINT,stop)
+
+    if reader: reader.start()
+
+    if args.terminal_diag:
+        print("=== SURVIVE-X Standalone Navigation Diagnostic Mode ===")
+        print(f"Waypoints file: {args.waypoints}")
+        print("Listening for GNSS fixes and Magnetometer samples. Press Ctrl+C to stop.\n")
+        wp_mgr = navigation.WaypointManager(args.waypoints)
+        wps = list(wp_mgr.waypoints.values())
+        target_wp = wp_mgr.waypoints.get(wp_mgr.active_waypoint_name) if wp_mgr.active_waypoint_name else (wps[0] if wps else None)
+        link = BridgeLink(calibrator=calibration, sensor_only=True)
+        endpoint = SimpleNamespace(live_sensors=sensors)
+        next_print = 0
+        try:
+            while running:
+                link.update(endpoint)
+                if time.monotonic() < next_print:
+                    time.sleep(.02)
+                    continue
+                next_print = time.monotonic() + 1
+                gps = sensors.gps()
+                diag = sensors.diagnostics()
+                wdiag = wireless_receiver.get_diagnostics() if wireless_receiver else {}
+
+                compass = sensors.compass()
+                state = navigation.NavigationState.from_readings(gps, compass, args.declination)
+                solution = state.to_destination(target_wp)
+                def fmt(value, suffix):
+                    return "N/A" if value is None else f"{value:.1f}{suffix}"
+
+                if calibration.last_raw and any(calibration.last_raw):
+                    rx, ry, rz = calibration.last_raw
+                    raw_str = f"({int(rx)},{int(ry)},{int(rz)})"
+                else:
+                    raw_str = "N/A"
+
+                presence = "PRESENT" if compass else ("NO_HEADING" if any(calibration.last_raw) else "ABSENT")
+                turn_str = f"{solution.arrow_label} {solution.turn_angle_deg:+.1f}° ({solution.arrow})" if solution.turn_angle_deg is not None else "N/A"
+                acc_str = f"±{gps.accuracy_m:.1f}m" if (gps.accuracy_m is not None and gps.accuracy_m > 0) else "N/A"
+
+                tel = link.get_magnetometer_telemetry()
+                if tel and isinstance(tel, dict):
+                    tel_str = f"id=0x{tel.get('id', 0):02X} ph={tel.get('phase', 0)} err={tel.get('err', 0)} drdy={tel.get('drdy', 0)} ovl={tel.get('ovl', 0)} valid={tel.get('valid', 0)} emit={tel.get('emit', 0)} rec={tel.get('rec', 0)}"
+                else:
+                    tel_str = "N/A"
+
+                comp_str = (
+                    f"{presence} "
+                    f"XYZ={raw_str} "
+                    f"cal={calibration.is_calibrated} ({calibration.provenance}) "
+                    f"mag={fmt(compass.magnetic_heading_deg if compass else None, '°')} "
+                    f"true={fmt(state.true_heading, '°')} "
+                    f"dec={fmt(args.declination, '°')} "
+                    f"age={fmt(time.time()-compass.timestamp if compass else None, 's')} "
+                    f"turn={turn_str} bridge={link.error or 'online'} "
+                    f"tel=[{tel_str}]"
+                )
+                dist_str = f"{fmt(solution.distance_m,'m')} bearing={fmt(solution.bearing_deg,'° true')}"
+
+                source_label = diag.get("selected") or "NONE"
+                conn_label = wdiag.get("status", "DISABLED") if wireless_receiver else "OFF"
+                pos_str = f"({gps.lat:.5f},{gps.lon:.5f})" if gps.has_fix else "(NO_FIX)"
+
+                line = (
+                    f"[{source_label.upper():8s}] Fix:{str(gps.has_fix):5s} | "
+                    f"Pos:{pos_str:21s} | "
+                    f"Sats:{gps.satellites or 0:2d} | "
+                    f"HDOP:{gps.hdop or 0.0:3.1f} | "
+                    f"Acc:{acc_str:7s} | "
+                    f"Conn:{conn_label[:14]} | "
+                    f"WP:{target_wp.name if target_wp else 'None'} ({dist_str}) | "
+                    f"Compass:{comp_str}"
+                )
+                print(line, flush=True)
+        finally:
+            link.close()
+            if wireless_receiver: wireless_receiver.close()
+            if reader: reader.close()
+        return 0
+
+    ui=SURVIVEXApp(storage_path=args.waypoints,db_path=args.database,async_search=True,
+                    live_sensors=sensors,live_declination=args.declination,
+                    ghost=GhostRuntime(Path(args.waypoints).parent, args.motion_fifo, args.ghost_limit),recorder=journey.configured(args),handheld=True,global_db=args.global_db,live_start=True)
+    ui.sensor_mode=navigation.SensorMode.LIVE_GNSS
+    link=BridgeLink(calibrator=calibration)
     try:
         last_error = None
         while running and ui.running:
@@ -87,6 +214,7 @@ def main():
                 last_error = link.error
             time.sleep(0.02)
     finally:
+        if wireless_receiver: wireless_receiver.close()
         if reader: reader.close()
         link.close()
         ui.close()
