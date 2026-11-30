@@ -56,15 +56,15 @@ class HandheldTest(unittest.TestCase):
     def test_home_touch_routes_and_native_text_bounds(self):
         from wokwi.display_adapter import TFTDisplay
         actions = [
-            ('nav', 'Maps', app.Screen.NAVIGATION),
-            ('sensors', 'Device', app.Screen.STATUS),
-            ('ai', 'AI', app.Screen.ASSISTANT_INFO),
-            ('log', 'Journey', app.Screen.JOURNEY),
+            ('nav', 'Navigation', app.Screen.NAVIGATION),
+            ('sensors', 'System', app.Screen.STATUS),
+            ('ai', 'Survival AI', app.Screen.ASSISTANT_INFO),
+            ('log', 'Black Box', app.Screen.JOURNEY),
         ]
         wire = TFTDisplay(handheld=True)
         for command, label, screen in actions:
             self.ui.render(wire)
-            rect = next(t for t in self.h.targets if t[-1] == command)
+            rect = next(t for t in self.h.targets if t[-1] == command and t[1] >= 68)
             x, y, w, h, _ = rect
             drawn = []
             for op in wire.ops:
@@ -73,12 +73,12 @@ class HandheldTest(unittest.TestCase):
                     self.assertLessEqual(left + 6 * scale * len(value), x+w)
                     self.assertLessEqual(top + 8 * scale, y+h)
                     drawn.append(value.strip())
-            self.assertEqual(drawn[0], label)
+            self.assertIn(label, drawn)
             self.assertGreaterEqual(h, 35)
             self.tap(command)
             self.assertEqual(self.ui.current_screen, screen)
-            self.tap('ai')
-            self.assertEqual(self.ui.current_screen, app.Screen.ASSISTANT_INFO)
+            self.tap('back')
+            self.assertEqual(self.ui.current_screen, app.Screen.HOME)
 
         self.tap('nav')
         wp = self.ui.waypoint_mgr.get_active_waypoint()
@@ -99,7 +99,7 @@ class HandheldTest(unittest.TestCase):
         self.assertIsNotNone(self.h.press)
         self.h.contact('move', 1, 1, 1.1)
         self.h.contact('up', x, y, 1.2)
-        self.assertEqual(self.ui.current_screen, app.Screen.ASSISTANT_INFO)
+        self.assertEqual(self.ui.current_screen, app.Screen.HOME)
         self.h.contact('down', x, y, 2)
         self.ui.handle_action(app.Action.RIGHT)
         self.ui.handle_action(app.Action.SELECT)
@@ -119,7 +119,8 @@ class HandheldTest(unittest.TestCase):
         self.pending(lambda: not self.ui.search_busy)
         self.assertFalse(self.ui.places_results)
         self.tap('back')
-        self.tap('nav')
+        if any(t[-1] == 'nav' for t in self.h.targets):
+            self.tap('nav')
         self.tap('find')
         self.tap('query')
         for char in 'camp':
@@ -145,6 +146,7 @@ class HandheldTest(unittest.TestCase):
         self.render()
         self.assertEqual(self.h.page, 1)
         self.tap('back')
+        self.tap('back')
         self.tap('sensors')
         self.tap('coords')
         self.tap(('edit', 'coord_lat_str'))
@@ -169,6 +171,7 @@ class HandheldTest(unittest.TestCase):
         self.tap('clear')
         self.tap('confirm')
         self.assertFalse(self.ui.ai.messages)
+        self.tap('back')
         self.tap('log')
         self.tap('start')
         self.assertIsNone(self.ui.recorder)
@@ -185,6 +188,7 @@ class HandheldTest(unittest.TestCase):
         self.tap('stop')
         self.assertTrue(self.ui.recorder.closed)
         stopped = self.ui.recorder
+        self.tap('back')
         self.tap('nav')
         self.tap('near')
         self.assertEqual(stopped.losses, {})
@@ -240,12 +244,9 @@ class HandheldTest(unittest.TestCase):
         self.assertFalse(self.ui.sim_has_fix)
         self.ui.handle_action(app.Action.BACK)
         self.render()
-        self.ui.handle_action(app.Action.RIGHT)
-        self.ui.handle_action(app.Action.SELECT)
+        self.h.go(app.Screen.NAVIGATION)
         self.render()
-        for _ in range(3):
-            self.ui.handle_action(app.Action.RIGHT)
-        self.ui.handle_action(app.Action.SELECT)
+        self.tap('find')
         self.assertEqual(self.ui.current_screen, app.Screen.PLACES_SEARCH)
         self.render()
         self.tap('query')
@@ -257,6 +258,7 @@ class HandheldTest(unittest.TestCase):
         from wokwi.display_adapter import TFTDisplay
         display = TFTDisplay(handheld=True)
         self.ui.ai.messages = [('You', 'Question?'), ('CDC reference', 'Reference text. ' * 90)]
+        self.h.go(app.Screen.ASSISTANT_INFO)
         self.ui.render(display)
         self.assertEqual(display.background, (0, 0, 0))
         self.assertTrue(any(op[0] == 't' and op[-1] == 'CDC REFERENCE' for op in display.ops))
@@ -275,6 +277,7 @@ class HandheldTest(unittest.TestCase):
             self.render()
             self.assertEqual(self.ui.current_screen, expected)
         ai, nav, log, status = self.h.primary
+        self.h.go(ai)
         self.assertEqual(self.ui.current_screen, ai)
         self.ui.ai_input = 'draft question'
         for start, end, expected in [
@@ -284,7 +287,7 @@ class HandheldTest(unittest.TestCase):
                 ((100,50),(220,50),log), ((100,50),(220,50),nav)]:
             drag(start, end, expected)
         drag(self.point('find'), (300,199),nav)
-        self.tap('ai')
+        self.h.go(ai)
         self.assertEqual(self.ui.ai_input, 'draft question')
         self.ui.ai.messages = [('AI', 'Line one.\n' * 14)]
         self.render()
@@ -309,6 +312,7 @@ class HandheldTest(unittest.TestCase):
         display = app.PygameDisplayAdapter(scale=2)
         self.addCleanup(display.close)
         adapter = app.PygameInputAdapter(self.ui)
+        self.h.go(app.Screen.ASSISTANT_INFO)
         self.ui.render(display)
         for kind,x in [(app.pygame.FINGERDOWN,.8),(app.pygame.FINGERMOTION,.55),(app.pygame.FINGERUP,.2)]:
             app.pygame.event.post(app.pygame.event.Event(kind, x=x, y=.22, finger_id=5))

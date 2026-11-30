@@ -153,6 +153,18 @@ def draw_icon(display, icon: str, cx: int, cy: int, color: Tuple[int, int, int])
         display.draw_rect(cx - 3, cy - 3, 6, 6, color)
 
 
+def _measure(display, text, size='med'):
+    m = None
+    if hasattr(display, 'measure_text'):
+        try:
+            m = display.measure_text(text, size)
+        except Exception:
+            m = None
+    if isinstance(m, (int, float)):
+        return int(m)
+    return int(len(str(text)) * (5.5 if size == 'small' else 9.5 if size in ('large', 'huge') else 7))
+
+
 def draw_tile(display, x: int, y: int, w: int, h: int,
               title: str, subtitle: Optional[str] = None,
               icon_name: Optional[str] = None,
@@ -168,26 +180,31 @@ def draw_tile(display, x: int, y: int, w: int, h: int,
     border = CREAM if pressed else (CYAN if focused else EDGE)
     display.draw_rect(x, y, w, h, bg, border_color=border)
 
-    # Icon placement (top-left or top-centered)
+    # Icon placement (centered horizontally above label)
     icon_color = CREAM if pressed else (EMBER if focused else CYAN)
+    cx = x + w // 2
     if icon_name:
-        draw_icon(display, icon_name, x + 16, y + 16, icon_color)
+        draw_icon(display, icon_name, cx, y + 16, icon_color)
 
-    # Title
+    # Title (centered horizontally, no truncation)
     t_color = CREAM if pressed else (TEXT_WHITE if focused else TEXT_WHITE)
-    tx = x + 30 if icon_name else x + 8
-    display.draw_text(tx, y + 8, display.fit_text(title, w - (tx - x) - 6, 'med'),
-                      size='med', color=t_color)
+    title_size = 'med' if _measure(display, title, 'med') <= w - 6 else 'small'
+    tw = _measure(display, title, title_size)
+    tx = x + max(2, (w - tw) // 2)
+    display.draw_text(tx, y + 29, display.fit_text(title, w - 4, title_size),
+                      size=title_size, color=t_color)
 
-    # Subtitle
+    # Subtitle (centered horizontally)
     if subtitle:
         s_color = CYAN if focused else MUTED
-        display.draw_text(x + 8, y + 36, display.fit_text(subtitle, w - 16, 'small'),
+        sw = _measure(display, subtitle, 'small')
+        sx = x + max(2, (w - sw) // 2)
+        display.draw_text(sx, y + 46, display.fit_text(subtitle, w - 4, 'small'),
                           size='small', color=s_color)
 
     # Status badge (if present, top-right)
     if badge:
-        bw = display.measure_text(badge, 'small') + 6
+        bw = _measure(display, badge, 'small') + 6
         bx = x + w - bw - 4
         display.draw_rect(bx, y + 4, bw, 11, badge_color)
         display.draw_text(bx + 3, y + 5, badge, size='small', color=TEXT_WHITE)

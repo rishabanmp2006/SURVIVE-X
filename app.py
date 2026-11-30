@@ -593,6 +593,7 @@ class Screen(Enum):
     PLACE_DETAILS = auto()
     SEARCH_KEYBOARD = auto()
     AI_KEYBOARD = auto()
+    STARTUP = auto()
 
 
 class SURVIVEXApp:
@@ -610,7 +611,7 @@ class SURVIVEXApp:
         self.maps_sample = None
         self.heading_step = 15
         self.ai_record_session = None
-        self.current_screen = Screen.ASSISTANT_INFO if handheld else Screen.HOME
+        self.current_screen = Screen.HOME
         self.session = DeviceSession()
         self.session.start()
         self.running = True

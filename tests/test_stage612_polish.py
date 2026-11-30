@@ -98,18 +98,17 @@ class Stage612TouchResponsivenessTest(unittest.TestCase):
         self.h.render(display, state)
         self.assertTrue(len(self.h.targets) > 0)
 
-        # Target 0 is the AI tab: (0, 0, 80, 35, 'ai')
+        # Target 0 is the AI tile on Homepage: (4, 68, 100, 64, 'ai')
         # Test exact hit
-        idx, cmd = self.h.hit(40, 15)
+        idx, cmd = self.h.hit(50, 100)
         self.assertEqual(cmd, 'ai')
 
-        # Test seam touch 1px outside the right boundary (x=81)
-        # Should hit Target 1 ('nav') because Target 1 starts at 80
-        idx, cmd = self.h.hit(81, 15)
+        # Test exact hit inside Target 1 ('nav' tile at 110, 68, 100, 64)
+        idx, cmd = self.h.hit(150, 100)
         self.assertEqual(cmd, 'nav')
 
-        # Test touch 2px below tab bottom (y=36)
-        idx, cmd = self.h.hit(40, 36)
+        # Test tolerant seam touch 2px outside Target 0 left boundary (x=2, y=100)
+        idx, cmd = self.h.hit(2, 100)
         self.assertEqual(cmd, 'ai')
 
     def test_touch_accepted_while_frame_is_pending(self):

@@ -133,7 +133,7 @@ def trek(root, real):
         lock.execute('BEGIN IMMEDIATE')
         ui.sim_lat += .001
         ui.tick()
-        tap('ai')
+        tap('back')
         sqlite_touch = timings[-1]
     tap('ai')
     ui.ai_input = 'What is a map? One sentence.'

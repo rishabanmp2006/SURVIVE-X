@@ -76,10 +76,10 @@ class TFTDisplay(DisplayAdapter):
 
     def draw_nav_arrow(self, cx, cy, radius, angle_deg, status, label):
         if (getattr(self, "local_arrow", False) and status == "OK" and angle_deg is not None
-                and (cx, cy, radius) == (259, 100, 40) and label != "NORTH"):
+                and (cx, cy, radius) in ((259, 100, 40), (160, 98, 52), (160, 102, 55)) and label != "NORTH"):
             color = Colors.GREEN if abs(angle_deg)<15 else Colors.CYAN if abs(angle_deg)<90 else Colors.AMBER
             self.ops.append(['a', round(angle_deg), rgb565(color), rgb565(self.background or Colors.BG),
-                             (self.arrow_tick + self.arrow_ttl_ms) & 0xffffffff])
+                             (self.arrow_tick + self.arrow_ttl_ms) & 0xffffffff, cx, cy, radius])
             return
         super().draw_nav_arrow(cx, cy, radius, angle_deg, status, label)
 
@@ -119,7 +119,7 @@ class ProtocolEncoder:
         if not lines or len(lines) > MAX_CHUNKS or any(len(line.encode()) > MAX_PAYLOAD for line in lines):
             raise ValueError('frame exceeds receiver limits')
         screen = ('AI_CHAT' if app.current_screen in (Screen.ASSISTANT_INFO, Screen.AI_KEYBOARD)
-                  else 'HOME' if app.current_screen == Screen.HOME
+                  else 'HOME' if app.current_screen in (Screen.HOME, getattr(Screen, 'STARTUP', None))
                   else 'NAVIGATION' if app.current_screen == Screen.NAVIGATION else 'PLACES')
         self.frame_id += 1
         fid = self.frame_id
@@ -166,6 +166,8 @@ def bounds(op):
     if kind == 'l':
         return min(op[1], op[3]), min(op[2], op[4]), max(op[1], op[3])+1, max(op[2], op[4])+1
     if kind == 'a':
+        if len(op) >= 8:
+            return op[5]-op[7], op[6]-op[7], op[5]+op[7], op[6]+op[7]
         return 219, 60, 300, 141
     if kind == 'p':
         return (min(p[0] for p in op[2:]), min(p[1] for p in op[2:]),
@@ -290,7 +292,7 @@ class IncrementalEncoder(ProtocolEncoder):
         display.arrow_ttl_ms = 2500
         app.render(display)
         screen = ('AI_CHAT' if app.current_screen in (Screen.ASSISTANT_INFO, Screen.AI_KEYBOARD)
-                  else 'HOME' if app.current_screen == Screen.HOME
+                  else 'HOME' if app.current_screen in (Screen.HOME, getattr(Screen, 'STARTUP', None))
                   else 'NAVIGATION' if app.current_screen == Screen.NAVIGATION else 'PLACES')
         full = display.ops
         if not full or len(full)>MAX_CHUNKS or any(len(compact(op).encode())>MAX_PAYLOAD for op in full):

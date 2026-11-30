@@ -117,7 +117,7 @@ def main():
 
     # 12. 12_startup_screen.png
     ui2 = create_app_instance()
-    ui2.handheld.go(app.Screen.HOME)
+    ui2.handheld.go(app.Screen.STARTUP)
     ui2.notification_msg = "SURVIVE-X Tactical Boot Complete"
     saved_files.append((render_and_save(ui2, display, "12_startup_screen.png", "Startup Screen"), "Startup Screen"))
 
