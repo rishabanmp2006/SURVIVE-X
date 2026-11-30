@@ -55,6 +55,9 @@ if [[ "${TARGET_ARCH//$'\r'/}" != "aarch64" ]]; then
     exit 1
 fi
 
+echo "[2b/5] Creating automated backup of target installation..."
+adb -s "$SELECTED_DEVICE" shell "if [ -d '$TARGET_DIR' ]; then BACKUP_DIR='/home/arduino/SURVIVE-X-BACKUP-\$(date +%Y%m%d_%H%M%S)'; echo '  Backing up to '\$BACKUP_DIR; cp -r '$TARGET_DIR' \"\$BACKUP_DIR\"; fi"
+
 echo "[3/5] Creating target directory ($TARGET_DIR) without deleting existing files..."
 adb -s "$SELECTED_DEVICE" shell "mkdir -p $TARGET_DIR/wokwi $TARGET_DIR/deploy/unoq $TARGET_DIR/unoq_sketch $TARGET_DIR/diag_tft_sketch"
 
@@ -81,6 +84,9 @@ NAV_FILES=(
     "ai_worker.py"
     "chat.py"
     "handheld.py"
+    "theme.py"
+    "buzzer.py"
+    "phone_bridge.py"
     "journey.py"
     "device_session.py"
     "places.py"
@@ -159,7 +165,7 @@ else:
 import sys
 sys.path.insert(0, \"$TARGET_DIR\")
 core_missing = []
-for mod in (\"app\", \"navigation\", \"hardware_sensors\", \"sensor_sources\", \"wireless_gnss\", \"ghost_mode\", \"ghost_runtime\", \"compass_calibration\", \"unoq_app\", \"unoq_bridge\", \"touch_calibration\", \"global_places\", \"diag_compass_60s\", \"diag_graphical_frame\"):
+for mod in (\"app\", \"navigation\", \"hardware_sensors\", \"sensor_sources\", \"wireless_gnss\", \"ghost_mode\", \"ghost_runtime\", \"compass_calibration\", \"unoq_app\", \"unoq_bridge\", \"touch_calibration\", \"global_places\", \"diag_compass_60s\", \"diag_graphical_frame\", \"handheld\", \"theme\", \"buzzer\", \"phone_bridge\", \"journey\", \"places\"):
     try:
         __import__(mod)
     except Exception as exc:
@@ -168,7 +174,7 @@ if core_missing:
     print(\"ERROR: Target modules failed import check:\", core_missing)
     raise SystemExit(1)
 else:
-    print(\"CORE MODULES VERIFIED: All 14 navigation modules imported successfully on target.\")
+    print(\"CORE MODULES VERIFIED: All 20 UI and navigation modules imported successfully on target.\")
 '
 "
 
@@ -181,7 +187,10 @@ echo "To verify and launch manually on target:"
 echo "  1. Enter target shell:"
 echo "       adb -s $SELECTED_DEVICE shell"
 echo "  2. Compile companion firmware (without sudo):"
+echo "       # For Default Software SPI (Demo build):"
 echo "       cd $TARGET_DIR && arduino-cli compile --fqbn arduino:zephyr:unoq unoq_sketch"
+echo "       # For Hardware SPI (Perfboard build):"
+echo "       cd $TARGET_DIR && arduino-cli compile --fqbn arduino:zephyr:unoq --build-property \"build.extra_flags=-DTOUCH_USE_SOFT_SPI=0\" unoq_sketch"
 echo "  3. Upload firmware (detecting serial port dynamically):"
 echo "       PORT=\$(arduino-cli board list 2>/dev/null | grep -E 'unoq|STM32|Arduino' | awk '{print \$1}' | head -n 1)"
 echo "       arduino-cli upload \${PORT:+-p \"\$PORT\"} --fqbn arduino:zephyr:unoq unoq_sketch"
@@ -201,5 +210,9 @@ echo "       cd $TARGET_DIR && /home/arduino/SURVIVE-X/.venv/bin/python3 unoq_ap
 echo "  8. Launch full navigation service:"
 echo "       cd $TARGET_DIR/deploy/unoq && chmod +x *.sh && ./install.sh && ./start.sh"
 echo ""
-echo "To rollback:"
-echo "  adb -s $SELECTED_DEVICE shell 'systemctl stop survivex.service 2>/dev/null || true'"
+echo "=== Rollback Instructions ==="
+echo "To revert target to previous deployment:"
+echo "  1. Stop background service:"
+echo "       adb -s $SELECTED_DEVICE shell 'systemctl stop survivex.service 2>/dev/null || true'"
+echo "  2. Restore files from timestamped backup:"
+echo "       adb -s $SELECTED_DEVICE shell 'LATEST=\$(ls -td /home/arduino/SURVIVE-X-BACKUP-* 2>/dev/null | head -1); if [ -n \"\$LATEST\" ]; then echo \"Restoring from \$LATEST\"; cp -rf \"\$LATEST\"/* /home/arduino/SURVIVE-X/; echo \"Rollback complete.\"; else echo \"No backup directory found.\"; fi'"

@@ -1,0 +1,76 @@
+{
+  "frame_generation": {
+    "HOME (Tactical Grid)": {
+      "avg_ms": 0.066,
+      "min_ms": 0.063,
+      "max_ms": 0.076,
+      "p95_ms": 0.073
+    },
+    "NAVIGATION (Full Dial)": {
+      "avg_ms": 0.063,
+      "min_ms": 0.061,
+      "max_ms": 0.07,
+      "p95_ms": 0.066
+    },
+    "COMPASS (Standalone Dial)": {
+      "avg_ms": 0.027,
+      "min_ms": 0.026,
+      "max_ms": 0.033,
+      "p95_ms": 0.029
+    },
+    "ASSISTANT (Survival AI)": {
+      "avg_ms": 0.039,
+      "min_ms": 0.037,
+      "max_ms": 0.052,
+      "p95_ms": 0.042
+    },
+    "PLACES (Saved Waypoints)": {
+      "avg_ms": 0.029,
+      "min_ms": 0.028,
+      "max_ms": 0.033,
+      "p95_ms": 0.03
+    },
+    "SEARCH (Place Finder)": {
+      "avg_ms": 0.024,
+      "min_ms": 0.023,
+      "max_ms": 0.026,
+      "p95_ms": 0.025
+    },
+    "SETTINGS (Quick Overlay)": {
+      "avg_ms": 0.085,
+      "min_ms": 0.081,
+      "max_ms": 0.093,
+      "p95_ms": 0.088
+    }
+  },
+  "wire_encoding": {
+    "avg_ms": 0.687,
+    "p95_ms": 0.836,
+    "max_ms": 0.948
+  },
+  "rpc_bandwidth": {
+    "home_full_bytes": 5232,
+    "home_delta_bytes": 713,
+    "home_bandwidth_reduction_pct": 86.4,
+    "editor_full_bytes": 4709,
+    "editor_char_delta_bytes": 465,
+    "editor_bandwidth_reduction_pct": 90.1
+  },
+  "input_hit_test": {
+    "avg_us": 0.28,
+    "p95_us": 0.29,
+    "max_us": 2.08
+  },
+  "cpu_contention": {
+    "wall_sec": 0.0069,
+    "process_cpu_sec": 0.0069,
+    "single_core_cpu_pct": 100.0,
+    "fps_capacity": 14576.9
+  },
+  "memory": {
+    "peak_rss_mb": 43.22,
+    "native_units": 45318144,
+    "unoq_budget_limit_mb": 2048.0,
+    "budget_consumed_pct": 2.11
+  }
+}

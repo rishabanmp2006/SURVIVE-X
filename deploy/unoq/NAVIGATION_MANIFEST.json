@@ -1,5 +1,5 @@
 {
-  "version": "6.1.2",
+  "version": "6.2.1",
   "target_dir": "/home/arduino/SURVIVE-X",
   "files": {
     "app.py": "3acd36561f5d8595527543ecb8663c548138df36a209208a69c308d71b96294b",
@@ -16,7 +16,10 @@
     "bench_compass_cal.json": "8894be2c2fc618aa25fd6a181de9625ca0d001155d81feeeca54045a557e2524",
     "ai_worker.py": "0b1305a1a4ee8f329e5cbefb04b2aaed5b567ffc0b17b664843ca481c2ca7905",
     "chat.py": "08e0f81c2c273367ed72810a42316c6387dcebffdb01b00f149802d46594b679",
-    "handheld.py": "4058b603ba2e439da261ba51cc67e317a81e18fdb4393d2324dc0a1167385c0c",
+    "handheld.py": "eeb1e2b3867d95e8956ce7e5988e4a5c682cc164859a0173e1acff76229cce2d",
+    "theme.py": "889f289e4152a19aed8da107a85b4f93b7054998d7890c710ae4375421e7b056",
+    "buzzer.py": "48364366dba1d6d58e53d5dfbe9a7b60e58b72b8ab4178602a4e08c4e9ee4fa1",
+    "phone_bridge.py": "cf8b596e72f4d1be32e701ebe4bb3d65270f3e176197f57563b8608d3a0b1e01",
     "journey.py": "fddd80973a82bdb82b23490158fcaf618c34b5d393690731a956b21e55228d96",
     "device_session.py": "3594dcf98ffd3d8f31525a4b2add642f8b1254c4483006e58526bc331445b780",
     "places.py": "ca03874a65a4e00ccff4df857ebf859f6aa0d57d3b1fd9c5e7f7cff7e864f7d0",
@@ -28,7 +31,7 @@
     "deploy/unoq/start.sh": "cc4cd99fa2feeb06a4f373475c9deb1704c16aed95b1a8be9be619d20248561c",
     "deploy/unoq/stop.sh": "dc911a8c9c1566d36814f1d20f11d3dbc116b197c9c744eeab0f65b38872eefa",
     "deploy/unoq/restart.sh": "e3011fea36faedf19d6a7ff67d1a9edea37870a10c9eaf154b845c44054087a6",
-    "deploy/unoq/check_assets.py": "cc2f5c8c01aee62018addb9228cbaa375269338597b20990503cd2a2c043e34b",
+    "deploy/unoq/check_assets.py": "be80e7523d3f7f52499cb85fa410c2b5f7f407944a7362ea514c6057227da3a4",
     "deploy/unoq/survivex.service": "d80cc659ed155f97555ec34e1b89d3999aa9d0158825689903b7133ec27e7d75",
     "diag_compass_60s.py": "b27a101a20d169aa93c74007960bfa52899240b2a2a9067bf2f5f21b5f250aa0",
     "deploy/unoq/diag_compass_60s.py": "b27a101a20d169aa93c74007960bfa52899240b2a2a9067bf2f5f21b5f250aa0",

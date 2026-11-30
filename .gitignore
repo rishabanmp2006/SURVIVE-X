@@ -12,6 +12,7 @@ __pycache__/
 waypoints.json
 .env
 .env.*
+.survivex-sound
 
 # Private store created by the handheld Journey Log
 survivex-journeys.sqlite*

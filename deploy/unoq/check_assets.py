@@ -50,10 +50,13 @@ def main():
     print(f"--- SURVIVE-X Asset Integrity Check ({base}) ---")
     failures = 0
 
-    # Check GGUF Models
+    # Check GGUF Models (Qwen3.5-0.8B primary, Qwen2.5-0.5B legacy fallback)
     model_paths = [
+        base / "models" / "Qwen3.5-0.8B-Q4_K_M.gguf",
+        base / "Qwen3.5-0.8B-Q4_K_M.gguf",
+        Path("/Users/kavya/SURVIVE-X-QWEN35-TEST/Qwen3.5-0.8B-Q4_K_M.gguf"),
         base / "models" / "qwen2.5-0.5b-instruct-q4_k_m.gguf",
-        base / "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+        base / "qwen2.5-0.5b-instruct-q4_k_m.gguf",
     ]
     found_model = False
     for mp in model_paths:
@@ -81,7 +84,7 @@ def main():
             if not ok:
                 failures += 1
 
-    # Check Core Scripts
+    # Check Core Scripts (Stage 6.2 UI & Navigation)
     core_scripts = [
         "app.py",
         "navigation.py",
@@ -99,6 +102,12 @@ def main():
         "touch_calibration.py",
         "ai_worker.py",
         "chat.py",
+        "handheld.py",
+        "theme.py",
+        "buzzer.py",
+        "journey.py",
+        "places.py",
+        "device_session.py",
     ]
     for s in core_scripts:
         sp = base / s

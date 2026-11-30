@@ -54,6 +54,7 @@ This index categorizes all engineering documents, architectural specifications, 
 | **Stage 6.1** | [STAGE_6_1_REPORT.md](reports/STAGE_6_1_REPORT.md) | High-refresh navigation arrow rendering and shortest-arc dial rotation |
 | **Stage 6.1.1** | [STAGE_6_1_1_REPORT.md](reports/STAGE_6_1_1_REPORT.md) | Dedicated Software SPI backend for XPT2046 touchscreen controller |
 | **Stage 6.1.2** | [STAGE_6_1_2_REPORT.md](reports/STAGE_6_1_2_REPORT.md) | 5-point affine touch calibration, debounce tuning, and rendering polish |
+| **Stage 6.2 / 6.2.1** | [STAGE_6_2_REPORT.md](reports/STAGE_6_2_REPORT.md) | Premium handheld UI overhaul, nearest location resolution, QWERTY keyboard, compass dial, quick settings, and final acceptance audit |
 | **Stage 12.1** | [STAGE12_1_SAMPLES.md](reports/STAGE12_1_SAMPLES.md) | Offline LLM survival decision-making conversation sample evaluations |
 
 ---

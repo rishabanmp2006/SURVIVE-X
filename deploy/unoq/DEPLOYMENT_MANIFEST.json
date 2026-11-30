@@ -68,7 +68,27 @@
     {
       "path": "handheld.py",
       "type": "python",
-      "description": "ILI9341 display layout, bounding boxes, text formatters and touch targets"
+      "description": "Tactical command homepage, fullscreen QWERTY keyboard, compass dial, and quick settings overlay"
+    },
+    {
+      "path": "theme.py",
+      "type": "python",
+      "description": "Tactical outdoor palette, cards, tiles, badges, and vector icons"
+    },
+    {
+      "path": "buzzer.py",
+      "type": "python",
+      "description": "Non-blocking sound feedback manager and hardware buzzer interface"
+    },
+    {
+      "path": "phone_bridge.py",
+      "type": "python",
+      "description": "Wireless phone GNSS hotspot bridge and orientation stream adapter"
+    },
+    {
+      "path": "models/Qwen3.5-0.8B-Q4_K_M.gguf",
+      "type": "gguf",
+      "description": "Qwen3.5-0.8B-Instruct 4-bit quantized survival reasoning language model"
     },
     {
       "path": "data/places_bengaluru.db",

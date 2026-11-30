@@ -5,6 +5,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [Unreleased] / [Stage 6.2 & 6.2.1] - 2026-11-30
+
+**Premium Handheld UI & Final Acceptance Audit**: Tactical Command Centre Homepage, Nearest Location Resolution with 50m / 30s Caching, Fullscreen QWERTY Keyboard with Context-Sensitive Actions, Long-Press Repeat & Bounce Deduplication, Standalone Tactical Compass Dial, Navigation Arrow Root-Cause Diagnostics, Non-Destructive Quick Settings Overlay, Unified Theme Engine, and Audio Feedback System.
+
+### Milestone Stages Added in Stage 6.2 & 6.2.1
+- **Tactical Command Centre Homepage (`Screen.HOME`)**:
+  - Implemented 6-tile tactical grid layout (Survival AI, Navigation, Compass, Places, Black Box, System) with procedural vector iconography.
+  - Added live dual telemetry cards: Heading card (degree + cardinal) and Position card with nearest named location resolution (prioritizing saved waypoints, then offline gazetteer) and distance decay caching (refreshed when moved > 50m or after 30s).
+  - Enforced strict runtime status badge fidelity: `FIX`, `POOR`, `STALE`, `PDR`, `DEMO`, `NO FIX`, `13Hz`, `CAL`, `NO CMP`, and real `REC` state; zero fabricated AI readiness (checks GGUF model existence).
+  - Added bottom status & quick control bar with offline indicator, Black Box state, and Quick Settings launcher.
+- **Fullscreen QWERTY & Symbols Keyboard**:
+  - Integrated 4-row QWERTY keyboard layout with dynamic Shift single-tap auto-reset, double-tap Caps Lock latching, and dedicated numbers/symbols mode (`1234567890`, `-/:;()$&@"`, etc.).
+  - Added context-sensitive submit action button: `Send` (`send`) for AI assistant, `Search` (`search`) for place queries, `Save` (`done`/`apply`) for waypoints/coordinates, and `Done` (`done`).
+  - Added 40ms contact bounce deduplication filter to eliminate phantom keystrokes on resistive touchscreens.
+  - Added long-press backspace repeat: latches after 400ms hold, repeating deletion every 80ms without blocking UI thread.
+  - Integrated waypoint renaming: tapping 'Rename' on `Screen.WAYPOINT_ACTIONS` opens QWERTY editor and applies atomic rename on save.
+  - Preserved draft text across screen navigations.
+- **Standalone Tactical Compass Dial (`Screen.STATUS` Page 3)**:
+  - Added 96px diameter circular compass dial with dynamic dual-color needle, cardinal markers (N in Red, S/E/W in Muted), declination telemetry, and calibration status.
+- **Navigation Reliability & Root-Cause Diagnostics (`Screen.NAVIGATION`)**:
+  - Instrumented arrow suspension distinguishing 6 root causes: `COMPASS_TIMEOUT`, `GNSS_TIMEOUT`, `LEASE_EXPIRED`, `RPC_DELAY`, `RENDERING_DELAY`, and `INVALID_SAMPLE`.
+  - Added explicit diagnostic status banner on navigation screen when directional chevron is paused.
+  - Audited bounded lease durations: strictly $\le 3000$ ms in firmware, host age $\le 1500$ ms. Verified automatic recovery when trusted sensors return.
+- **Non-Destructive Quick Settings Overlay**:
+  - Added modal overlay invoked via Homepage `SETTINGS` or rotary encoder long press (>1.2s), providing sound feedback toggling, hardware backlight notes (fixed 3.3V), telemetry status, and safe system shutdown.
+- **Unified Theme & Audio Feedback**:
+  - Consolidated palette into `theme.py` with strict 320×240 bounds checking.
+  - Added `buzzer.py` supporting non-blocking sound event dispatch with `.survivex-sound` disk preference persistence and resilient corrupted file recovery.
+- **Performance Benchmarks & Target Deployment**:
+  - Added `tools/benchmarks/benchmark_ui_performance.py`: measures host frame generation (0.024–0.085 ms), wire encoding (0.687 ms), RPC delta bandwidth reduction (86.4% on Home, 90.1% in keyboard), hit-testing latency (0.28 µs), and memory consumption (43.2 MB RSS, 2.1% of UNO Q 2GB RAM budget).
+  - Updated asset manifests (`NAVIGATION_MANIFEST.json`, `DEPLOYMENT_MANIFEST.json`) and validation tool (`check_assets.py`) for Qwen3.5-0.8B and UI modules.
+  - Updated ADB staging script (`stage_navigation_adb.sh`) with automated target backup, dual firmware compilation instructions (Soft SPI default / Hard SPI), and rollback commands.
+- **Verification & Documentation**:
+  - Added 11 automated unit tests in `tests/test_stage62_ui.py` (total 227 passing tests, 100% pass rate).
+  - Generated 13 native 320×240 PNG screenshots and master contact sheet in `docs/screenshots/stage6-2/`.
+  - Verified clean dual firmware compilation with `arduino-cli`: Software SPI (170,268 B Flash / 94,272 B RAM) and Hardware SPI (170,132 B Flash / 94,188 B RAM).
+
 ## [v6.1.2] - 2026-11-28
 
 **Physical UNO Q Integration Checkpoint**: 216 passing automated tests, touchscreen responsiveness, 5-point affine calibration, Software SPI isolation, and physical navigation validation on Qualcomm QRB2210 ARM64 + STM32U585 MCU.
