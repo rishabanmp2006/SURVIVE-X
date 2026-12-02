@@ -76,7 +76,10 @@ class CompassCalibrator:
         self.reverse_x = False
         self.reverse_y = False
         self.reverse_z = False
+        self.swap_xy = False
         self.mounting_offset_deg = 0.0
+        self.alignment_verified = False
+        self.calibration_quality: Dict = {}
         self.sensor = "QMC5883P"
         self.provenance = "uncalibrated"
         self.min_x = float("inf")
@@ -106,6 +109,18 @@ class CompassCalibrator:
         self.max_z = float("-inf")
         self.sectors_hit = set()
         self.calibrating = True
+
+    def cancel_calibration(self):
+        """Cancel an in-progress calibration without overwriting any working profile."""
+        self.calibrating = False
+        self.sample_count = 0
+        self.min_x = float("inf")
+        self.max_x = float("-inf")
+        self.min_y = float("inf")
+        self.max_y = float("-inf")
+        self.min_z = float("inf")
+        self.max_z = float("-inf")
+        self.sectors_hit = set()
 
     def coverage_progress(self) -> Tuple[int, int]:
         """Return (sectors_covered, total_sectors=8)."""
@@ -150,6 +165,8 @@ class CompassCalibrator:
         xc = (float(x) - self.offset_x) * self.scale_x * (-1.0 if self.reverse_x else 1.0)
         yc = (float(y) - self.offset_y) * self.scale_y * (-1.0 if self.reverse_y else 1.0)
         zc = (float(z) - self.offset_z) * self.scale_z * (-1.0 if self.reverse_z else 1.0)
+        if self.swap_xy:
+            xc, yc = yc, xc
         return (xc, yc, zc)
 
     def measure(self, x: float, y: float, z: float) -> Tuple[Optional[float], bool]:
@@ -182,11 +199,11 @@ class CompassCalibrator:
             return False, f"Asymmetric magnetic field distortion (ratio {ratio:.2f} < 0.35)"
         return True, "Calibration quality verified"
 
-    def complete_calibration(self) -> Tuple[bool, str]:
+    def complete_calibration(self, preserve_orientation: bool = True) -> Tuple[bool, str]:
         """Finalizes hard-iron offsets and soft-iron scaling factors from accumulated samples."""
         valid, msg = self.validate_calibration()
         if not valid:
-            self.is_calibrated = False
+            # Never overwrite an existing working calibration on incomplete data
             return False, msg
 
         self.offset_x = (self.max_x + self.min_x) / 2.0
@@ -199,10 +216,22 @@ class CompassCalibrator:
         self.scale_x = avg_span / span_x if span_x > 0 else 1.0
         self.scale_y = avg_span / span_y if span_y > 0 else 1.0
         self.scale_z = 1.0
-        self.reverse_x = False
-        self.reverse_y = False
-        self.reverse_z = False
-        self.mounting_offset_deg = 0.0
+        if not preserve_orientation:
+            self.reverse_x = False
+            self.reverse_y = False
+            self.reverse_z = False
+            self.swap_xy = False
+            self.mounting_offset_deg = 0.0
+            self.alignment_verified = False
+        full_dx = self.max_x - self.min_x
+        full_dy = self.max_y - self.min_y
+        self.calibration_quality = {
+            "sample_count": int(self.sample_count),
+            "span_x": round(full_dx, 1),
+            "span_y": round(full_dy, 1),
+            "ratio": round(min(full_dx, full_dy) / max(full_dx, full_dy), 3) if max(full_dx, full_dy) > 0 else 0.0,
+            "sectors_covered": len(self.sectors_hit),
+        }
         self.provenance = "operator horizontal rotation"
         self.is_calibrated = True
         self.calibrating = False
@@ -210,6 +239,15 @@ class CompassCalibrator:
         if self.cal_file:
             self.save(self.cal_file)
         return True, "Calibration completed successfully"
+
+    def skip_alignment(self) -> Tuple[bool, str]:
+        """Preserve existing orientation correction and mark absolute heading alignment as unverified."""
+        if not self.is_calibrated:
+            return False, "Complete magnetic calibration first"
+        self.alignment_verified = False
+        if self.cal_file:
+            self.save(self.cal_file)
+        return True, "Orientation preserved (alignment unverified)"
 
     def align_mounting_offset(self, measured_headings: Sequence[float], reference_heading_deg: float = 0.0) -> Tuple[bool, str]:
         """Set mounting_offset_deg from steady level samples pointed at a known magnetic reference."""
@@ -221,6 +259,7 @@ class CompassCalibrator:
         if offset is None:
             return False, msg
         self.mounting_offset_deg = offset
+        self.alignment_verified = True
         self.provenance = "operator magnetic + mounting alignment"
         if self.cal_file:
             self.backup_calibration()
@@ -271,6 +310,9 @@ class CompassCalibrator:
             "reverse_x": bool(self.reverse_x),
             "reverse_y": bool(self.reverse_y),
             "reverse_z": bool(self.reverse_z),
+            "swap_xy": bool(self.swap_xy),
+            "alignment_verified": bool(self.alignment_verified),
+            "calibration_quality": dict(self.calibration_quality),
         }
         with tempfile.NamedTemporaryFile(mode="w", dir=target_path.parent, delete=False) as tmp:
             try:
@@ -343,9 +385,25 @@ class CompassCalibrator:
             angle = data.get("mounting_offset_deg", 0.0)
             if not nav.finite_number(angle) or abs(angle) > 360.0:
                 return False
+            swap_xy = data.get("swap_xy", False)
+            if type(swap_xy) is not bool:
+                return False
+            alignment_verified = data.get("alignment_verified", "mounting alignment" in str(data.get("provenance", "")).lower())
+            if type(alignment_verified) is not bool:
+                return False
+            quality = data.get("calibration_quality", {})
+            if not isinstance(quality, dict):
+                quality = {}
 
             self.reset()
-            self.__dict__.update(params, mounting_offset_deg=float(angle), is_calibrated=True)
+            self.__dict__.update(
+                params,
+                mounting_offset_deg=float(angle),
+                swap_xy=swap_xy,
+                alignment_verified=alignment_verified,
+                calibration_quality=quality,
+                is_calibrated=True,
+            )
             return True
         except (OSError, ValueError, TypeError, KeyError, OverflowError):
             self.reset()
@@ -364,7 +422,10 @@ class CompassCalibrator:
         self.reverse_x = False
         self.reverse_y = False
         self.reverse_z = False
+        self.swap_xy = False
         self.mounting_offset_deg = 0.0
+        self.alignment_verified = False
+        self.calibration_quality = {}
         self.min_x = float("inf")
         self.max_x = float("-inf")
         self.min_y = float("inf")
@@ -388,7 +449,10 @@ class CompassCalibrator:
             "scale": (round(self.scale_x, 3), round(self.scale_y, 3)),
             "scale_z": round(self.scale_z, 3),
             "reverse": (self.reverse_x, self.reverse_y, self.reverse_z),
+            "swap_xy": self.swap_xy,
             "mounting_offset_deg": round(self.mounting_offset_deg, 1),
+            "alignment_verified": self.alignment_verified,
+            "calibration_quality": dict(self.calibration_quality),
             "span_x": round(span_x, 1),
             "span_y": round(span_y, 1),
         }

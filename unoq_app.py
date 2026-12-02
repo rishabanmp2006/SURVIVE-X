@@ -143,7 +143,7 @@ def main():
     from sensor_sources import SensorSources
     from compass_calibration import CompassCalibrator
     from types import SimpleNamespace
-    cal_file = args.compass_calibration
+    cal_file = args.compass_calibration or (Path(args.waypoints).parent / 'compass_cal.json')
     calibration = CompassCalibrator(cal_file)
     if args.compass_calibration and not calibration.is_calibrated:
         print("Compass calibration unavailable or invalid; steering suspended.", file=sys.stderr)
@@ -249,9 +249,13 @@ def main():
     import json
     from joystick_calibration import JoystickCalibrator
     points = json.loads(args.touch_calibration.read_text()) if args.touch_calibration else None
-    joy_cal = JoystickCalibrator(args.joy_calibration)
+    joy_file = args.joy_calibration or (Path(args.waypoints).parent / 'joy_cal.json')
+    joy_cal = JoystickCalibrator(joy_file)
     ui.joy_calibrator = joy_cal
     ui.compass_calibrator = calibration
+    ui._joy_dirty = False
+    from runtime_profiler import RuntimeProfiler
+    profiler = RuntimeProfiler() if args.ui_metrics else None
     link=BridgeLink(calibrator=calibration, touch_points=points, ui_metrics=args.ui_metrics)
     joy_pushed = False
     try:
@@ -259,16 +263,18 @@ def main():
         last_error = None
         while running and ui.running:
             link.update(ui,ui.tick())
-            if link.connected and not joy_pushed and not link.sending:
+            if getattr(ui, '_joy_dirty', False):
+                joy_pushed = False
+                link.joy_config_ok = False
+                ui._joy_dirty = False
+            if link.connected and (not joy_pushed or not link.joy_config_ok) and not link.sending:
                 try:
                     link.work.put_nowait(('joy_config', joy_cal.mcu_config()))
                     joy_pushed = True
                 except Exception:
                     pass
             if args.ui_metrics and time.monotonic() >= next_metrics:
-                print("UI metrics", json.dumps(dict(mcu=link.get_magnetometer_telemetry(),
-                      compass_coalesced=link.coalesced_compass, input_queue_max_ms=link.max_input_delay_ms,
-                      dropped_touches=link.dropped_touches, stale_compass=link.stale_compass_samples)), flush=True)
+                print("UI metrics", json.dumps(profiler.summarize(link=link, ai_worker=ui.ai)), flush=True)
                 next_metrics = time.monotonic()+2
             if link.error != last_error:
                 if link.error:

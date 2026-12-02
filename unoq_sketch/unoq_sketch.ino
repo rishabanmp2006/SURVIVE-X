@@ -279,7 +279,7 @@ unsigned textPoolLen = 0;
 int16_t polyPool[MaxPolyPool][14];
 unsigned polyPoolCount = 0;
 
-void fillParsedPolygon(int polyIdx, uint16_t color, Adafruit_GFX &surface, int top) {
+void fillParsedPolygon(int polyIdx, uint16_t color, Adafruit_GFX &surface, int top, int bandH) {
   const int16_t *pts = polyPool[polyIdx];
   int x[7], y[7], lo = 239, hi = 0;
   for (int i = 0; i < 7; ++i) {
@@ -289,7 +289,7 @@ void fillParsedPolygon(int polyIdx, uint16_t color, Adafruit_GFX &surface, int t
     hi = max(hi, y[i]);
   }
   for (int row = lo; row <= hi; ++row) {
-    if (row < top || row >= top + 240) continue;
+    if (row < top || row >= top + bandH) continue;
     int cuts[7], count = 0;
     for (int i = 0, j = 6; i < 7; j = i++) {
       if ((y[i] > row) == (y[j] > row)) continue;
@@ -331,6 +331,10 @@ uint32_t dialFramesRendered = 0;
 uint8_t lastArrowDisappearReason = ARROW_REASON_NONE;
 bool arrowPendingRenewal = false;
 uint32_t arrowPendingTtl = 0;
+bool pendingLeaseUpdate = false;
+bool pendingLeaseClear = false;
+float pendingLeaseTarget = 0.0f;
+uint32_t pendingLeaseDeadline = 0;
 
 // Touch calibration affine parameters for local instant feedback
 bool hasTouchCal = false;
@@ -364,6 +368,40 @@ void paintDial(bool valid) {
 
 void animateDial() {
   uint32_t now = millis();
+  bool applyLease = false;
+  bool clearLease = false;
+  float newTarget = 0.0f;
+  uint32_t newDeadline = 0;
+  if (pendingLeaseUpdate && k_mutex_lock(&telemetryMutex, K_MSEC(5)) == 0) {
+    if (pendingLeaseUpdate) {
+      applyLease = true;
+      clearLease = pendingLeaseClear;
+      newTarget = pendingLeaseTarget;
+      newDeadline = pendingLeaseDeadline;
+      pendingLeaseUpdate = false;
+    }
+    k_mutex_unlock(&telemetryMutex);
+  }
+  if (applyLease) {
+    if (clearLease) {
+      animating = false;
+      lastArrowDisappearReason = ARROW_REASON_EXPLICIT_CLEAR;
+      paintDial(false);
+      tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
+      return;
+    }
+    bool wasAnimating = animating;
+    targetAngle = newTarget;
+    arrowDeadline = newDeadline;
+    bool fresh = dialFresh(arrowDeadline, now);
+    if (!wasAnimating && fresh) {
+      shownAngle = targetAngle;
+      paintDial(true);
+      tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
+      ++dialFramesRendered;
+    }
+    animating = fresh;
+  }
   if (!animating || now - lastStep < 35) return; // ~28-30 FPS
   bool fresh = dialFresh(arrowDeadline, now);
   if (!fresh) {
@@ -419,7 +457,7 @@ bool parseOp(JsonArrayConst op) {
   }
   if (op[0] == "r" && op.size() == 7) {
     int x = op[1], y = op[2], w = op[3], h = op[4];
-    if (w <= 0 || h <= 0 || x + w > 320 || y + h > 240) return false;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > 320 || y + h > 240) return false;
     p.kind = 'r';
     p.a = x; p.b = y; p.c = w; p.d = h;
     p.color = op[5].as<uint16_t>();
@@ -522,7 +560,7 @@ void drawParsedOp(const ParsedOp &p, Adafruit_GFX &surface, int top, bool buffer
     return;
   }
   if (p.kind == 'p') {
-    fillParsedPolygon(p.a, p.color, surface, top);
+    fillParsedPolygon(p.a, p.color, surface, top, buffered ? 16 : 240);
     return;
   }
   if (p.kind == 't') {
@@ -1041,22 +1079,20 @@ String onTouchDiag() {
 
 String onNavLease(String sess, float target, uint32_t ttlMs) {
   if (sess.length() > 0 && sess != activeSession) return String("ERR:SESSION");
+  uint32_t ttl = min(ttlMs, (uint32_t)3000);
+  uint32_t deadline = millis() + ttl;
+  if (k_mutex_lock(&telemetryMutex, K_MSEC(20)) != 0) {
+    return String("ERR:LOCK");
+  }
+  pendingLeaseClear = (ttlMs == 0);
+  pendingLeaseTarget = target;
+  pendingLeaseDeadline = deadline;
+  pendingLeaseUpdate = true;
+  k_mutex_unlock(&telemetryMutex);
   if (ttlMs == 0) {
-    animating = false;
-    lastArrowDisappearReason = ARROW_REASON_EXPLICIT_CLEAR;
-    paintDial(false);
-    tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
     return String("OK,CLEARED");
   }
-  targetAngle = target;
-  uint32_t ttl = constrain(ttlMs, 0, 3000);
-  arrowDeadline = millis() + ttl;
-  bool fresh = dialFresh(arrowDeadline, millis());
-  if (!animating && fresh) {
-    shownAngle = targetAngle;
-  }
-  animating = fresh;
-  return String("OK,") + String(arrowDeadline);
+  return String("OK,") + String(deadline);
 }
 
 String onJoyDiag() {

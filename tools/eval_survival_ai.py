@@ -72,6 +72,52 @@ def main():
             "prompt_tokens_est": estimate_tokens(prompt),
         })
 
+    if args.live:
+        import os
+        import shutil
+        from ai_worker import ChatWorker
+        llama_server = os.environ.get("SURVIVEX_LLAMA_SERVER") or shutil.which("llama-server") or "/opt/homebrew/bin/llama-server"
+        model_path = os.environ.get("SURVIVEX_MODEL") or DEFAULT_MODEL_PATH
+        if not (Path(llama_server).is_file() and os.access(llama_server, os.X_OK) and Path(model_path).is_file()):
+            print(json.dumps({
+                "error": "Live evaluation requires executable llama-server and GGUF model",
+                "llama_server": llama_server,
+                "model_path": model_path,
+            }, indent=2), file=sys.stderr)
+            sys.exit(2)
+        worker = ChatWorker(server=llama_server, model=model_path, persistent=True)
+        live_samples = []
+        try:
+            for title, query in SCENARIOS[:3]:
+                worker.clear()
+                t0 = time.monotonic()
+                worker.submit(query)
+                if worker.thread:
+                    worker.thread.join(timeout=60)
+                dt = round(time.monotonic() - t0, 2)
+                reply = worker.messages[-1][1] if worker.messages and worker.messages[-1][0] == "AI" else ""
+                live_samples.append({
+                    "scenario": title,
+                    "status": worker.status,
+                    "error": worker.error,
+                    "elapsed_s": dt,
+                    "survival_reply": reply[:300],
+                })
+        finally:
+            worker.close()
+        summary = {
+            "scenario_count": len(SCENARIOS),
+            "generic_system_tokens_est": gen_tokens,
+            "survival_system_tokens_est": sys_tokens,
+            "overhead_tokens_est": sys_tokens - gen_tokens,
+            "all_fit_1024_ctx": all(r["prompt_tokens_est"] < 752 for r in results),
+            "live_model_evaluated": True,
+            "live_samples": live_samples,
+            "note": "Live GGUF inference executed via ChatWorker (llama-server --reasoning off) on 3 scenarios",
+        }
+        print(json.dumps(summary, indent=2))
+        return
+
     summary = {
         "scenario_count": len(SCENARIOS),
         "generic_system_tokens_est": gen_tokens,
@@ -79,7 +125,7 @@ def main():
         "overhead_tokens_est": sys_tokens - gen_tokens,
         "all_fit_1024_ctx": all(r["prompt_tokens_est"] < 752 for r in results),
         "live_model_evaluated": False,
-        "note": "Live GGUF inference skipped (--live not passed or binary/model not invoked)" if not args.live else "Checked",
+        "note": "Live GGUF inference skipped (--live not passed)",
         "sample_scenarios": results[:5],
     }
     print(json.dumps(summary, indent=2))

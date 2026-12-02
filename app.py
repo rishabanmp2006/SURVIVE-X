@@ -1089,7 +1089,7 @@ class SURVIVEXApp:
         now = time.time() if current_time is None else current_time
         if self.ghost:
             self.ghost.tick(self, now)
-        snapshot = (self.ai.status, self.ai.error, len(self.ai.messages))
+        snapshot = (self.ai.status, self.ai.error, len(self.ai.messages), len(getattr(self.ai, 'streaming_text', '')))
         ai_changed = snapshot != self.ai_snapshot
         self.ai_snapshot = snapshot
         state_changed = (self.poll_search() if self.search_executor else False) or ai_changed
@@ -1118,6 +1118,7 @@ class SURVIVEXApp:
             self.record_state()
         if self.handheld:
             state_changed = self.handheld.poll_write() or state_changed
+            state_changed = self.handheld.poll_runtime() or state_changed
         if self.handheld and self.handheld.new_pending and not self.recorder.worker.is_alive():
             self.handheld.record()
             state_changed=True

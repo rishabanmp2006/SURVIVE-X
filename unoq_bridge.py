@@ -42,6 +42,7 @@ class BridgeLink:
         self.frame_latencies_ms = []
         self.latest_telemetry = None
         self.joy_config = None
+        self.joy_config_ok = False
         self._layout_display = None
         self.bridge_factory = bridge_factory or self._official_bridge
         if calibrator is None:
@@ -188,13 +189,16 @@ class BridgeLink:
                     try:
                         if isinstance(records, tuple) and records and records[0] == 'joy_config':
                             _, cfg = records
+                            joy_ok = False
                             try:
-                                bridge.call('sx_joy_config', int(cfg['center_x']), int(cfg['center_y']),
-                                            int(cfg['deadzone']), int(cfg['trigger']),
-                                            int(bool(cfg.get('invert_x'))), int(bool(cfg.get('invert_y'))),
-                                            int(bool(cfg.get('swap_axes'))), timeout=0.5)
+                                res = bridge.call('sx_joy_config', int(cfg['center_x']), int(cfg['center_y']),
+                                                  int(cfg['deadzone']), int(cfg['trigger']),
+                                                  int(bool(cfg.get('invert_x'))), int(bool(cfg.get('invert_y'))),
+                                                  int(bool(cfg.get('swap_axes'))), timeout=0.5)
+                                joy_ok = (res is True or (isinstance(res, str) and res.startswith('OK')))
                             except Exception:
-                                pass
+                                joy_ok = False
+                            self.events.put(('joy_config_ack', joy_ok))
                             self.events.put(('sent',))
                         elif isinstance(records, tuple) and records and records[0] == 'sensor_heartbeat':
                             _, session, tick = records
@@ -285,10 +289,13 @@ class BridgeLink:
                 self.connected = True
                 self.active = False
                 self.sending = False
+                self.joy_config_ok = False
                 self._new_session()
                 self.error = ''
             elif kind == 'sent':
                 self.sending = False
+            elif kind == 'joy_config_ack':
+                self.joy_config_ok = bool(event[1])
             elif kind == 'failed':
                 self.connected = False
                 self.active = self.sending = False

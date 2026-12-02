@@ -56,10 +56,10 @@ if [[ "${TARGET_ARCH//$'\r'/}" != "aarch64" ]]; then
 fi
 
 echo "[2b/5] Creating automated backup of target installation..."
-adb -s "$SELECTED_DEVICE" shell "if [ -d '$TARGET_DIR' ]; then BACKUP_DIR='/home/arduino/SURVIVE-X-BACKUP-\$(date +%Y%m%d_%H%M%S)'; echo '  Backing up to '\$BACKUP_DIR; cp -r '$TARGET_DIR' \"\$BACKUP_DIR\"; fi"
+adb -s "$SELECTED_DEVICE" shell "if [ -d \"$TARGET_DIR\" ]; then BACKUP_DIR=\"/home/arduino/SURVIVE-X-BACKUP-\$(date +%Y%m%d_%H%M%S)\"; echo \"  Backing up to \$BACKUP_DIR\"; cp -r \"$TARGET_DIR\" \"\$BACKUP_DIR\"; fi"
 
 echo "[3/5] Creating target directory ($TARGET_DIR) without deleting existing files..."
-adb -s "$SELECTED_DEVICE" shell "mkdir -p $TARGET_DIR/wokwi $TARGET_DIR/deploy/unoq $TARGET_DIR/unoq_sketch $TARGET_DIR/diag_tft_sketch"
+adb -s "$SELECTED_DEVICE" shell "mkdir -p $TARGET_DIR/wokwi $TARGET_DIR/tools/web $TARGET_DIR/deploy/unoq $TARGET_DIR/unoq_sketch $TARGET_DIR/diag_tft_sketch"
 
 # 4. Push minimal navigation files
 echo "[4/5] Staging minimal navigation files from manifest..."
@@ -72,6 +72,8 @@ NAV_FILES=(
     "ghost_mode.py"
     "ghost_runtime.py"
     "compass_calibration.py"
+    "joystick_calibration.py"
+    "runtime_profiler.py"
     "unoq_app.py"
     "unoq_bridge.py"
     "touch_calibration.py"
@@ -87,6 +89,8 @@ NAV_FILES=(
     "theme.py"
     "buzzer.py"
     "phone_bridge.py"
+    "tools/web/phone_share.html"
+    "tools/web/rescue.html"
     "journey.py"
     "device_session.py"
     "places.py"

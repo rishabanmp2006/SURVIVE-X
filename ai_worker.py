@@ -150,7 +150,9 @@ class ChatWorker:
         self.pending_prompt = '' if previous_answer else prompt
         self.streaming_text = ''
         self.last_stream_update = 0.0
-        self.status = 'LOADING'
+        with self.lock:
+            warm = self.process is not None and self.process.poll() is None and self.base is not None
+        self.status = 'GENERATING' if warm else 'LOADING'
         self.started = time.monotonic()
         self.thread = threading.Thread(target=self._run, args=(prompt,previous_answer), daemon=True)
         self.thread.start()
@@ -340,15 +342,18 @@ class ChatWorker:
                         if delta:
                             parts.append(delta)
                             now_s = time.monotonic()
-                            if now_s - self.last_stream_update >= 0.20:
+                            if not (water_reference and not previous_answer) and (now_s - self.last_stream_update >= 0.20):
                                 self.streaming_text = ''.join(parts)
                                 self.last_stream_update = now_s
                         if ch.get('finish_reason'):
                             finish_reason = ch['finish_reason']
                     full_piece = ''.join(parts)
-                    self.streaming_text = full_piece
+                    if not (water_reference and not previous_answer):
+                        self.streaming_text = full_piece
+                    if finish_reason is None:
+                        raise RuntimeError('Stream ended without completion reason')
                     return {
-                        'choices': [{'finish_reason': finish_reason or 'stop', 'message': {'content': full_piece}}],
+                        'choices': [{'finish_reason': finish_reason, 'message': {'content': full_piece}}],
                         'usage': usage,
                     }
 

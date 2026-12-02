@@ -128,6 +128,16 @@ class Handheld:
         self.nav_diag_reason = "OK"
         self.nav_diag_msg = "Guidance active"
 
+        # Guided Compass Calibration wizard state (Stage 6.2.4)
+        self.cal_step = 0  # 0=Intro, 1=Rotate 360, 2=Align North, 3=Complete, 4=Advanced
+        self.align_samples = []
+        self.align_collecting = False
+        self.align_collect_last = 0.0
+        self.align_collect_deadline = 0.0
+        self.align_last_stamp = None
+        self._compass_cal_snapshot = None
+        self._compass_cal_existed = False
+
     def get_nearest_location(self, state) -> Tuple[str, str, Tuple[int, int, int]]:
         """
         Retrieves nearest named location with 50m / 30s caching.
@@ -261,7 +271,7 @@ class Handheld:
     def update_heading(self, state):
         # Display-only one-degree hysteresis. Large turns take effect on this frame.
         source = state.gps.sensor_mode
-        raw = state.true_heading if state.has_position else None
+        raw = state.true_heading
         stamp = state.compass.timestamp if raw is not None else None
         gap = self.heading_stamp is not None and stamp is not None and not 0 <= stamp - self.heading_stamp <= 5
         if raw is None or source != self.heading_source or self.display_heading is None or gap:
@@ -272,6 +282,14 @@ class Handheld:
         self.heading_source = source
         return self.display_heading
 
+    def display_compass_heading(self, state):
+        """Return (heading_deg, is_true, is_calibrated) even without a GPS fix or declination."""
+        if state.true_heading is not None:
+            return self.update_heading(state), True, bool(state.compass and state.compass.is_calibrated)
+        if state.compass and state.compass.validate()[0]:
+            return state.compass.magnetic_heading_deg, False, state.compass.is_calibrated
+        return None, False, False
+
     def context(self):
         return (self.ui.current_screen, self.modal, self.editor, self.overlay, self.page)
 
@@ -279,7 +297,11 @@ class Handheld:
         self.view_number += 1
         self.ui.current_screen = screen
         self.modal = self.editor = self.press = self.overlay = None
+        self.renaming_waypoint = None
+        self.del_press_start = None
+        self.align_collecting = False
         self.page = 0
+        self.cal_step = 0
         self.focus = self.primary.index(screen) if screen in self.primary else 0
 
     def hit(self, x, y):
@@ -707,11 +729,11 @@ class Handheld:
                             border_color=CREAM if h_pressed else (CYAN if h_sel else EDGE),
                             focused=h_sel, pressed=h_pressed)
             theme.draw_icon(display, 'compass', 16, 45, EMBER if h_sel else CYAN)
-            heading_val = self.update_heading(state)
+            heading_val, h_is_true, _ = self.display_compass_heading(state)
             cardinal = cardinal_direction(heading_val)
             h_str = f"{heading_val:03.0f}° {cardinal}" if heading_val is not None else "---° N/A"
             display.draw_text(30, 31, h_str, size='large', color=TEXT_WHITE)
-            display.draw_text(30, 49, "Tactical Compass", size='small', color=CYAN if h_sel else MUTED)
+            display.draw_text(30, 49, "Tactical Compass" if h_is_true or heading_val is None else "Magnetic Heading", size='small', color=CYAN if h_sel else MUTED)
 
             # Right Card: GNSS / Nearest Named Location (Cached 50m / 30s)
             p_pressed = self.press and self.press[1] == 'nav' and not self.press[-1]
@@ -739,7 +761,7 @@ class Handheld:
                 # Row 0
                 (4, 68, 100, 64, 'Survival AI', ai_subtitle, 'ai', 'ai'),
                 (110, 68, 100, 64, 'Navigation', dest.display_name if dest else 'Free Nav', 'nav', 'nav'),
-                (216, 68, 100, 64, 'Compass', f"{heading_val:03.0f}° True" if heading_val is not None else 'Calibrate', 'compass', 'compass'),
+                (216, 68, 100, 64, 'Compass', f"{heading_val:03.0f}° {'True' if h_is_true else 'Mag'}" if heading_val is not None else 'Calibrate', 'compass', 'compass'),
                 # Row 1
                 (4, 136, 100, 64, 'Places', f"{len(ui.waypoint_mgr.list_waypoints())} Saved", 'places', 'places'),
                 (110, 136, 100, 64, 'Black Box', 'REC: ON' if recording == 'On' else 'Standby', 'blackbox', 'log'),
@@ -1107,7 +1129,7 @@ class Handheld:
                 display.draw_text(cx - radius + 7, cy - 6, 'W', size='med', color=MUTED)
 
                 # Two-tone needle pointer
-                raw_h = self.update_heading(state)
+                raw_h, h_is_true, h_is_cal = self.display_compass_heading(state)
                 card = cardinal_direction(raw_h)
                 if raw_h is not None:
                     rad = math.radians(raw_h)
@@ -1124,20 +1146,23 @@ class Handheld:
                     display.draw_circle(cx, cy, 4, CREAM)
 
                 # Readouts below dial (y=172..196)
-                h_str = f"{raw_h:05.1f}° True" if raw_h is not None else "COMPASS STALE"
+                if raw_h is not None:
+                    unit_lbl = "True" if h_is_true else "Mag"
+                    h_str = f"{raw_h:05.1f}° {unit_lbl}"
+                else:
+                    h_str = "COMPASS STALE"
                 display.draw_text(16, 172, f"{h_str}  [{card}]", size='large', color=CYAN if raw_h is not None else AMBER)
 
                 decl = ui.declination_deg if gps.sensor_mode.name == 'SIMULATED' else ui.live_declination
-                decl_str = f"Decl: {decl:+g}°" if decl is not None else "Decl: Auto"
+                decl_str = f"Decl: {decl:+g}°" if decl is not None else "Decl: Unset"
                 display.draw_text(200, 172, decl_str, size='small', color=MUTED)
-                status_txt = "13Hz Calibrated" if state.compass and state.compass.is_calibrated else "Uncalibrated"
-                display.draw_text(200, 185, status_txt, size='small', color=GREEN if state.compass and state.compass.is_calibrated else AMBER)
+                status_txt = "13Hz Calibrated" if h_is_cal else "Uncalibrated"
+                display.draw_text(200, 185, status_txt, size='small', color=GREEN if h_is_cal else AMBER)
 
                 row(198, [('Calibrate', 'compass_cal'), ('Details', 'sensor_details'), ('Overview', 'back')], 36)
 
             elif self.page == 4:
-                # Compass Calibration & Mounting Alignment Wizard (Stage 6.2.3)
-                back('Compass Calibration')
+                # Simplified Guided Compass Calibration Wizard (Stage 6.2.4)
                 cal = getattr(ui, 'compass_calibrator', None)
                 if cal is None:
                     from compass_calibration import CompassCalibrator
@@ -1145,22 +1170,113 @@ class Handheld:
                     ui.compass_calibrator = cal
                 cov, total = cal.coverage_progress()
                 diag = cal.diagnostics()
-                align_samples = getattr(self, 'align_samples', [])
+                step = getattr(self, 'cal_step', 0)
 
-                display.draw_rect(4, 30, 312, 82, PANEL, border_color=EDGE)
-                display.draw_text(10, 35, "STEP 1: MAGNETIC CALIBRATION (LEVEL 360°)", size='small', color=CYAN)
-                cal_state = "COLLECTING..." if cal.calibrating else ("CALIBRATED" if cal.is_calibrated else "UNCALIBRATED")
-                display.draw_text(10, 49, f"Status: {cal_state}  Samples: {cal.sample_count}", size='small', color=GREEN if cal.is_calibrated else AMBER)
-                display.draw_text(10, 63, f"Sector Coverage: {cov}/{total}  Span: {diag['span_x']:.0f}x{diag['span_y']:.0f}", size='small', color=TEXT_WHITE)
-                display.draw_text(10, 77, "Hold device level (no tilt compensation).", size='small', color=MUTED)
-                display.draw_text(10, 91, f"Mount Offset: {cal.mounting_offset_deg:+.1f}°  Raw: {diag['heading_deg'] if diag['heading_deg'] is not None else '---'}°", size='small', color=CYAN)
+                if step == 0:
+                    # Screen 1: Intro
+                    back('COMPASS CALIBRATION')
+                    display.draw_rect(4, 34, 312, 114, PANEL, border_color=EDGE)
+                    theme.draw_icon(display, 'compass', 160, 62, CYAN)
+                    display.draw_text(18, 90, "Keep the device away from metal objects.", size='small', color=TEXT_WHITE)
+                    display.draw_text(18, 108, "Keep the device level during calibration.", size='small', color=MUTED)
+                    cal_badge = "Calibrated" if cal.is_calibrated else "Uncalibrated"
+                    align_badge = "North Verified" if getattr(cal, 'alignment_verified', False) else "Align Unverified"
+                    display.draw_text(18, 128, f"Profile: {cal_badge}  |  {align_badge}", size='small', color=GREEN if cal.is_calibrated else AMBER)
+                    row(148, [('START', 'cal_start')], 34)
+                    row(186, [('Advanced', 'cal_advanced'), ('Back', 'back')], 32)
 
-                display.draw_rect(4, 116, 312, 40, SURFACE, border_color=EDGE)
-                display.draw_text(10, 121, "STEP 2: MOUNTING ALIGNMENT (FACE NORTH 0°)", size='small', color=CYAN)
-                display.draw_text(10, 136, f"Point forward edge North & tap Align ({len(align_samples)} pts)", size='small', color=TEXT_WHITE)
+                elif step == 1:
+                    # Screen 2: Slow 360 Rotation
+                    back('Compass Calibration')
+                    display.draw_rect(4, 32, 312, 160, PANEL, border_color=EDGE)
+                    display.draw_text(14, 40, "Slowly rotate the entire device.", size='med', color=TEXT_WHITE)
+                    display.draw_text(14, 58, "Keep flat & level in a full 360° circle.", size='small', color=MUTED)
 
-                row(160, [('Start Cal', 'cal_start'), ('Complete', 'cal_complete')], 34)
-                row(198, [('Sample N', 'cal_sample_n'), ('Align 0°', 'cal_align'), ('Restore', 'cal_restore')], 36)
+                    # Rotation illustration (center 82, 118)
+                    rcx, rcy, rr = 82, 122, 32
+                    display.draw_circle(rcx, rcy, rr, EDGE, 1)
+                    for s_idx in range(total):
+                        ang_rad = math.radians(s_idx * 45.0)
+                        sx1 = round(rcx + (rr - 6) * math.sin(ang_rad))
+                        sy1 = round(rcy - (rr - 6) * math.cos(ang_rad))
+                        sx2 = round(rcx + rr * math.sin(ang_rad))
+                        sy2 = round(rcy - rr * math.cos(ang_rad))
+                        s_col = GREEN if s_idx in cal.sectors_hit else EDGE
+                        display.draw_line(sx1, sy1, sx2, sy2, s_col)
+                    # Rotation arrow tip at top-right
+                    display.draw_line(rcx + rr - 2, rcy - 4, rcx + rr + 4, rcy - 10, CYAN)
+                    display.draw_line(rcx + rr - 2, rcy - 4, rcx + rr - 7, rcy - 9, CYAN)
+
+                    # Genuine coverage progress bar & readout
+                    pct = int((cov / total) * 100) if total else 0
+                    ready, _ = cal.validate_calibration()
+                    display.draw_text(134, 88, f"Coverage: {cov}/{total} ({pct}%)", size='med', color=GREEN if ready else CYAN)
+                    display.draw_rect(134, 110, 166, 12, SURFACE, border_color=EDGE)
+                    fill_w = max(0, min(164, int(164 * cov / max(1, total))))
+                    if fill_w > 0:
+                        display.draw_rect(135, 111, fill_w, 10, GREEN if ready else CYAN)
+                    display.draw_text(134, 130, f"Samples: {cal.sample_count} (min 24)", size='small', color=TEXT_WHITE)
+                    display.draw_text(134, 146, "Ready! Tap CONTINUE" if ready else "Keep rotating slowly...", size='small', color=GREEN if ready else AMBER)
+
+                    row(186, [('CONTINUE' if ready else 'Wait...', 'cal_complete'), ('Cancel', 'cal_cancel')], 32)
+
+                elif step == 2:
+                    # Screen 3: North Alignment (PCB edge opposite connector pins)
+                    back('Align North')
+                    display.draw_rect(4, 32, 312, 122, PANEL, border_color=EDGE)
+                    display.draw_text(12, 38, "Point the edge opposite the", size='small', color=TEXT_WHITE)
+                    display.draw_text(12, 52, "compass pins toward North.", size='small', color=CYAN)
+                    display.draw_text(12, 68, "Keep the device level.", size='small', color=MUTED)
+
+                    # PCB diagram (x=215..295, y=44..144)
+                    px, py, pw, ph = 228, 72, 64, 52
+                    display.draw_rect(px, py, pw, ph, SURFACE, border_color=CYAN)
+                    # Connector pins along bottom edge
+                    for pin_i in range(5):
+                        pin_x = px + 10 + pin_i * 11
+                        display.draw_rect(pin_x, py + ph - 2, 4, 8, AMBER)
+                    display.draw_text(px + 16, py + ph + 8, "PINS", size='small', color=AMBER)
+                    # Bold forward arrow pointing UP away from pins
+                    ax = px + pw // 2
+                    display.draw_line(ax, py + 12, ax, py - 24, GREEN)
+                    display.draw_line(ax - 1, py + 12, ax - 1, py - 24, GREEN)
+                    display.draw_line(ax, py - 24, ax - 7, py - 15, GREEN)
+                    display.draw_line(ax, py - 24, ax + 7, py - 15, GREEN)
+                    display.draw_text(ax - 10, py - 35, "N", size='med', color=GREEN)
+
+                    if self.align_collecting:
+                        display.draw_text(12, 102, f"HOLD STILL... ({len(self.align_samples)}/5)", size='med', color=AMBER)
+                    else:
+                        display.draw_text(12, 102, "Tap ALIGN NORTH when steady.", size='small', color=CREAM)
+
+                    row(146, [('HOLD STILL...' if self.align_collecting else 'ALIGN NORTH', 'cal_align_auto')], 34)
+                    row(186, [('Skip Alignment', 'cal_skip_align'), ('Cancel', 'cal_cancel')], 32)
+
+                elif step == 3:
+                    # Screen 4: Calibration Complete
+                    back('Calibration Complete')
+                    display.draw_rect(4, 34, 312, 156, PANEL, border_color=EDGE)
+                    display.draw_text(14, 44, "Calibration complete.", size='large', color=GREEN)
+                    live_h, h_is_true, _ = self.display_compass_heading(state)
+                    h_txt = f"{live_h:05.1f}° {cardinal_direction(live_h)}" if live_h is not None else "---°"
+                    display.draw_text(14, 76, f"Live Heading: {h_txt}", size='large', color=CYAN)
+                    v_txt = "North alignment verified" if getattr(cal, 'alignment_verified', False) else "Alignment unverified (skipped)"
+                    display.draw_text(14, 106, v_txt, size='small', color=GREEN if getattr(cal, 'alignment_verified', False) else AMBER)
+                    display.draw_text(14, 126, "Verify: N=0°, E=90°, S=180°, W=270°.", size='small', color=TEXT_WHITE)
+                    display.draw_text(14, 144, f"Mount Offset: {cal.mounting_offset_deg:+.1f}°", size='small', color=MUTED)
+                    row(186, [('SAVE', 'cal_save'), ('RETRY', 'cal_start')], 32)
+
+                else:
+                    # Advanced Settings (step == 4)
+                    back('Compass Advanced')
+                    display.draw_rect(4, 32, 312, 118, PANEL, border_color=EDGE)
+                    display.draw_text(10, 38, f"Off: ({cal.offset_x:.0f}, {cal.offset_y:.0f}, {cal.offset_z:.0f})", size='small', color=TEXT_WHITE)
+                    display.draw_text(10, 56, f"Scale: ({cal.scale_x:.2f}, {cal.scale_y:.2f}, {cal.scale_z:.2f})", size='small', color=TEXT_WHITE)
+                    display.draw_text(10, 74, f"RevX:{cal.reverse_x} RevY:{cal.reverse_y} SwapXY:{getattr(cal, 'swap_xy', False)}", size='small', color=CYAN)
+                    display.draw_text(10, 92, f"Mount Offset: {cal.mounting_offset_deg:+.1f}°  Verified: {getattr(cal, 'alignment_verified', False)}", size='small', color=CREAM)
+                    display.draw_text(10, 110, f"Provenance: {display.fit_text(cal.provenance, 220, 'small')}", size='small', color=MUTED)
+                    row(148, [('Flip Y', 'cal_flip_y'), ('Swap XY', 'cal_swap_xy')], 34)
+                    row(186, [('Restore', 'cal_restore'), ('Back', 'cal_adv_back')], 32)
 
             elif self.page == 5:
                 # Analog Joystick Calibration Screen (Stage 6.2.3)
@@ -1397,11 +1513,49 @@ class Handheld:
         return True
 
     def edit(self, attr):
+        self.renaming_waypoint = self.renaming_waypoint if attr == 'coord_name_str' else None
         self.editor = attr
         self.page = 2 if attr in ('coord_lat_str', 'coord_lon_str', 'coord_alt_str') else 0
         self.focus = 0
         self.shift_active = False
         self.caps_lock = False
+
+    def poll_runtime(self) -> bool:
+        """Periodic runtime checks for stationary DEL long-press repeat and North alignment sampling."""
+        changed = False
+        now = time.monotonic()
+        if self.press and self.press[1] == 'del' and self.del_press_start is not None:
+            if now - self.del_press_start >= 0.4 and now - self.del_last_repeat >= 0.08:
+                self.del_last_repeat = now
+                self.activate('del')
+                buzzer.play(SoundEvent.KEYPRESS)
+                changed = True
+        if self.align_collecting and self.ui.current_screen == self.screens.STATUS and self.page == 4 and self.cal_step == 2:
+            if now >= self.align_collect_deadline:
+                self.align_collecting = False
+                self.ui.set_notification('No fresh compass samples')
+                return True
+            if now - self.align_collect_last >= 0.08:
+                self.align_collect_last = now
+                state = self.ui.navigation_state()
+                if state.compass and state.compass.validate()[0] and state.compass.timestamp != self.align_last_stamp:
+                    self.align_last_stamp = state.compass.timestamp
+                    self.align_samples.append(state.compass.magnetic_heading_deg)
+                    changed = True
+                    if len(self.align_samples) >= 5:
+                        self.align_collecting = False
+                        cal = getattr(self.ui, 'compass_calibrator', None)
+                        if cal:
+                            try:
+                                ok, msg = cal.align_mounting_offset(self.align_samples, 0.0)
+                            except OSError:
+                                ok, msg = False, 'Alignment save failed'
+                            self.align_samples = []
+                            self.ui.set_notification(msg)
+                            if ok:
+                                self.cal_step = 3
+                                self.focus = 0
+        return changed
 
     def back(self):
         ui, Screen = (self.ui, self.screens)
@@ -1411,8 +1565,18 @@ class Handheld:
             return
         if self.modal or self.editor:
             self.modal = self.editor = None
+            self.renaming_waypoint = None
+            self.del_press_start = None
             self.page = self.focus = 0
             return
+        if ui.current_screen == Screen.STATUS and self.page == 4:
+            if self.cal_step == 4:
+                self.cal_step = 0
+                self.focus = 0
+                return
+            if self.cal_step in (1, 2, 3):
+                self.activate('cal_cancel')
+                return
         if ui.current_screen in (Screen.STATUS, Screen.JOURNEY) and self.page:
             self.page = self.focus = 0
             return
@@ -1450,9 +1614,41 @@ class Handheld:
         ui.recorder.automatic = self.auto_record
         self.new_pending = False
 
+    def _spatial_move(self, action):
+        """Move focus to the nearest target in the pressed 2D direction."""
+        Action = self.actions
+        cur_x, cur_y, cur_w, cur_h, _ = self.targets[self.focus % len(self.targets)]
+        cx = cur_x + cur_w // 2
+        cy = cur_y + cur_h // 2
+        if action == Action.DOWN:
+            cands = [(i, t) for i, t in enumerate(self.targets) if t[1] > cur_y + 4]
+            if cands:
+                self.focus = min(cands, key=lambda it: (it[1][1], abs((it[1][0] + it[1][2] // 2) - cx)))[0]
+            else:
+                self.focus = (self.focus + 1) % len(self.targets)
+        elif action == Action.UP:
+            cands = [(i, t) for i, t in enumerate(self.targets) if t[1] < cur_y - 4]
+            if cands:
+                self.focus = min(cands, key=lambda it: (-it[1][1], abs((it[1][0] + it[1][2] // 2) - cx)))[0]
+            else:
+                self.focus = (self.focus - 1) % len(self.targets)
+        elif action == Action.RIGHT:
+            cands = [(i, t) for i, t in enumerate(self.targets) if t[0] > cur_x + 4 and abs((t[1] + t[3] // 2) - cy) <= 24]
+            if cands:
+                self.focus = min(cands, key=lambda it: it[1][0])[0]
+            else:
+                self.focus = (self.focus + 1) % len(self.targets)
+        elif action == Action.LEFT:
+            cands = [(i, t) for i, t in enumerate(self.targets) if t[0] < cur_x - 4 and abs((t[1] + t[3] // 2) - cy) <= 24]
+            if cands:
+                self.focus = min(cands, key=lambda it: -it[1][0])[0]
+            else:
+                self.focus = (self.focus - 1) % len(self.targets)
+
     def key(self, action, char):
         ui, Screen, Action = (self.ui, self.screens, self.actions)
         self.press = None
+        self.del_press_start = None
         if action == Action.QUIT:
             ui.running = False
             return
@@ -1460,10 +1656,10 @@ class Handheld:
             if self.overlay:
                 self.overlay = None
                 return
-            if ui.current_screen == Screen.HOME and (not self.modal):
-                ui.running = False
-            else:
-                self.back()
+            if ui.current_screen == Screen.HOME and (not self.modal) and (not self.editor):
+                # Do not exit the handheld OS on Home BACK; use Power menu to shut down.
+                return
+            self.back()
             return
         if self.editor and action in (Action.CHAR_INPUT, Action.BACKSPACE):
             self.activate(('char', char) if action == Action.CHAR_INPUT else 'del')
@@ -1477,30 +1673,9 @@ class Handheld:
             if self.layout != self.context() or not self.targets:
                 return
             if self.editor and action in (Action.UP, Action.DOWN):
-                cur_x, cur_y, cur_w, cur_h, _ = self.targets[self.focus % len(self.targets)]
-                cx = cur_x + cur_w // 2
-                cy = cur_y + cur_h // 2
-                if action == Action.DOWN:
-                    cands = [(i, t) for i, t in enumerate(self.targets) if t[1] > cur_y + 4]
-                    if not cands:
-                        cands = list(enumerate(self.targets))
-                    best = min(cands, key=lambda it: (it[1][1], abs((it[1][0] + it[1][2] // 2) - cx)))
-                else:
-                    cands = [(i, t) for i, t in enumerate(self.targets) if t[1] < cur_y - 4]
-                    if not cands:
-                        cands = list(enumerate(self.targets))
-                    best = min(cands, key=lambda it: (-it[1][1], abs((it[1][0] + it[1][2] // 2) - cx)))
-                self.focus = best[0]
-            elif ui.current_screen == Screen.HOME and action in (Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT):
-                # 6-Tile grid navigation (3 cols x 2 rows)
-                if action == Action.DOWN:
-                    self.focus = min(len(self.targets) - 1, self.focus + 3)
-                elif action == Action.UP:
-                    self.focus = max(0, self.focus - 3)
-                elif action == Action.RIGHT:
-                    self.focus = min(len(self.targets) - 1, self.focus + 1)
-                elif action == Action.LEFT:
-                    self.focus = max(0, self.focus - 1)
+                self._spatial_move(action)
+            elif ui.current_screen == Screen.HOME and not (self.modal or self.editor or self.overlay):
+                self._spatial_move(action)
             elif ui.current_screen == Screen.ASSISTANT_INFO and (not self.modal) and (action in (Action.UP, Action.DOWN)):
                 self.scroll(1 if action == Action.DOWN else -1)
             else:
@@ -1715,21 +1890,120 @@ class Handheld:
         elif cmd == 'compass_cal':
             self.go(Screen.STATUS)
             self.page = 4
+            self.cal_step = 0
+            self.focus = 0
+        elif cmd == 'cal_advanced':
+            self.cal_step = 4
+            self.focus = 0
+        elif cmd == 'cal_adv_back':
+            self.cal_step = 0
             self.focus = 0
         elif cmd == 'cal_start':
             cal = getattr(ui, 'compass_calibrator', None)
             if cal is None:
                 from compass_calibration import CompassCalibrator
-                cal = CompassCalibrator()
+                cal = CompassCalibrator(ui.waypoint_mgr.storage_path.parent / 'compass_cal.json')
                 ui.compass_calibrator = cal
+            elif cal.cal_file is None:
+                cal.cal_file = ui.waypoint_mgr.storage_path.parent / 'compass_cal.json'
+            if self._compass_cal_snapshot is None:
+                self._compass_cal_existed = bool(cal.cal_file and cal.cal_file.is_file())
+                self._compass_cal_snapshot = (
+                    cal.is_calibrated, cal.offset_x, cal.offset_y, cal.offset_z,
+                    cal.scale_x, cal.scale_y, cal.scale_z,
+                    cal.reverse_x, cal.reverse_y, cal.reverse_z, getattr(cal, 'swap_xy', False),
+                    cal.mounting_offset_deg, getattr(cal, 'alignment_verified', False), cal.provenance
+                )
             cal.begin_calibration()
             self.align_samples = []
-            ui.set_notification('Rotate device level 360°')
+            self.align_collecting = False
+            self.cal_step = 1
+            self.focus = 0
+            ui.set_notification('Slowly rotate device 360° level')
         elif cmd == 'cal_complete':
             cal = getattr(ui, 'compass_calibrator', None)
             if cal:
                 ok, msg = cal.complete_calibration()
+                if ok:
+                    self.cal_step = 2
+                    self.focus = 0
                 ui.set_notification(msg)
+        elif cmd == 'cal_align_auto':
+            state = ui.navigation_state()
+            if state.compass and state.compass.validate()[0]:
+                now_t = time.monotonic()
+                self.align_samples = [state.compass.magnetic_heading_deg]
+                self.align_last_stamp = state.compass.timestamp
+                self.align_collecting = True
+                self.align_collect_last = now_t
+                self.align_collect_deadline = now_t + 4.0
+                ui.set_notification('Hold still...')
+            else:
+                ui.set_notification('No live compass reading')
+        elif cmd == 'cal_skip_align':
+            cal = getattr(ui, 'compass_calibrator', None)
+            if cal:
+                ok, msg = cal.skip_alignment()
+                self.align_collecting = False
+                self.cal_step = 3
+                self.focus = 0
+                ui.set_notification(msg)
+        elif cmd == 'cal_save':
+            cal = getattr(ui, 'compass_calibrator', None)
+            if cal and cal.cal_file:
+                try:
+                    cal.save(cal.cal_file)
+                    ui.set_notification('Compass calibration saved')
+                except OSError:
+                    ui.set_notification('Calibration save failed')
+            else:
+                ui.set_notification('Calibration active')
+            self._compass_cal_snapshot = None
+            self._compass_cal_existed = False
+            self.cal_step = 0
+            self.page = 3
+            self.focus = 0
+        elif cmd == 'cal_cancel':
+            cal = getattr(ui, 'compass_calibrator', None)
+            self.align_collecting = False
+            self.align_samples = []
+            if cal:
+                cal.cancel_calibration()
+                snap = getattr(self, '_compass_cal_snapshot', None)
+                if snap is not None:
+                    (cal.is_calibrated, cal.offset_x, cal.offset_y, cal.offset_z,
+                     cal.scale_x, cal.scale_y, cal.scale_z,
+                     cal.reverse_x, cal.reverse_y, cal.reverse_z, cal.swap_xy,
+                     cal.mounting_offset_deg, cal.alignment_verified, cal.provenance) = snap
+                    if cal.cal_file:
+                        try:
+                            if cal.is_calibrated:
+                                cal.save(cal.cal_file)
+                            elif not self._compass_cal_existed:
+                                cal.cal_file.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+            self._compass_cal_snapshot = None
+            self._compass_cal_existed = False
+            self.cal_step = 0
+            self.focus = 0
+            ui.set_notification('Calibration cancelled')
+        elif cmd == 'cal_flip_y':
+            cal = getattr(ui, 'compass_calibrator', None)
+            if cal:
+                cal.reverse_y = not cal.reverse_y
+                cal.alignment_verified = False
+                if cal.cal_file and cal.is_calibrated:
+                    cal.save(cal.cal_file)
+                ui.set_notification(f'Reverse Y: {cal.reverse_y}')
+        elif cmd == 'cal_swap_xy':
+            cal = getattr(ui, 'compass_calibrator', None)
+            if cal:
+                cal.swap_xy = not getattr(cal, 'swap_xy', False)
+                cal.alignment_verified = False
+                if cal.cal_file and cal.is_calibrated:
+                    cal.save(cal.cal_file)
+                ui.set_notification(f'Swap XY: {cal.swap_xy}')
         elif cmd == 'cal_sample_n':
             state = ui.navigation_state()
             if state.compass and state.compass.validate()[0]:
@@ -1758,8 +2032,10 @@ class Handheld:
             jcal = getattr(ui, 'joy_calibrator', None)
             if jcal is None:
                 from joystick_calibration import JoystickCalibrator
-                jcal = JoystickCalibrator()
+                jcal = JoystickCalibrator(ui.waypoint_mgr.storage_path.parent / 'joy_cal.json')
                 ui.joy_calibrator = jcal
+            elif jcal.cal_file is None:
+                jcal.cal_file = ui.waypoint_mgr.storage_path.parent / 'joy_cal.json'
             if cmd == 'joy_inv_x':
                 jcal.profile.invert_x = not jcal.profile.invert_x
             elif cmd == 'joy_inv_y':
@@ -1768,9 +2044,12 @@ class Handheld:
                 jcal.profile.swap_axes = not jcal.profile.swap_axes
             elif cmd == 'joy_reset':
                 jcal.restore_defaults()
-            if jcal.cal_file:
+            try:
                 jcal.save(jcal.cal_file)
-            ui.set_notification('Joystick profile updated')
+                ui._joy_dirty = True
+                ui.set_notification('Joystick profile saved')
+            except OSError:
+                ui.set_notification('Joystick save failed')
         elif cmd == 'continue':
             ui.ai.continue_answer()
         elif cmd == 'cancel':
@@ -1798,9 +2077,9 @@ class Handheld:
             ui.waypoint_mgr.active_waypoint_name = None
             try:
                 ui.waypoint_mgr.save()
+                ui.set_notification("Navigation ended")
             except Exception:
-                pass
-            ui.set_notification("Navigation ended")
+                ui.set_notification("Nav stopped (save failed)")
         elif cmd == 'place_details_btn':
             dest = ui.waypoint_mgr.get_active_waypoint()
             if dest:
