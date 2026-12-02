@@ -35,7 +35,14 @@ class BridgeLink:
         self.clock = clock
         self.max_input_delay_ms = 0
         self.coalesced_compass = 0
+        self.stale_compass_samples = 0
+        self.dropped_touches = 0
+        self.touch_latencies_ms = []
+        self.compass_ages_ms = []
+        self.frame_latencies_ms = []
         self.latest_telemetry = None
+        self.joy_config = None
+        self._layout_display = None
         self.bridge_factory = bridge_factory or self._official_bridge
         if calibrator is None:
             from compass_calibration import CompassCalibrator
@@ -130,7 +137,7 @@ class BridgeLink:
                             break
                         last_status = res
                         if isinstance(res, str) and res == 'ERR:BUSY':
-                            time.sleep(0.015)
+                            time.sleep(0.005)
                             continue
                         elif isinstance(res, str) and res.startswith('ERR:'):
                             raise RuntimeError(f'MCU rejected fragment [{index}/{len(pieces)}]: {res}')
@@ -145,11 +152,11 @@ class BridgeLink:
                         reject_attempts += 1
                         if reject_attempts >= 3:
                             raise RuntimeError(f'MCU rejected fragment [{index}/{len(pieces)}]: {last_status}')
-                    time.sleep(0.010)
+                    time.sleep(0.005)
                 if not accepted:
                     raise RuntimeError(f'MCU rejected fragment [{index}/{len(pieces)}]: {last_status or "transmission deadline exceeded"}')
             if r_idx < len(records) - 1:
-                time.sleep(0.005)
+                time.sleep(0.001)
         self.events.put(('sent',))
 
     def _worker(self):
@@ -175,11 +182,21 @@ class BridgeLink:
                             pass
 
                     try:
-                        records = self.work.get(timeout=0.1)
+                        records = self.work.get(timeout=0.02)
                     except queue.Empty:
                         continue
                     try:
-                        if isinstance(records, tuple) and records and records[0] == 'sensor_heartbeat':
+                        if isinstance(records, tuple) and records and records[0] == 'joy_config':
+                            _, cfg = records
+                            try:
+                                bridge.call('sx_joy_config', int(cfg['center_x']), int(cfg['center_y']),
+                                            int(cfg['deadzone']), int(cfg['trigger']),
+                                            int(bool(cfg.get('invert_x'))), int(bool(cfg.get('invert_y'))),
+                                            int(bool(cfg.get('swap_axes'))), timeout=0.5)
+                            except Exception:
+                                pass
+                            self.events.put(('sent',))
+                        elif isinstance(records, tuple) and records and records[0] == 'sensor_heartbeat':
                             _, session, tick = records
                             heartbeat_ok = False
                             try:
@@ -317,9 +334,18 @@ class BridgeLink:
             elif kind == 'event' and self.encoder:
                 _, event_kind, session, frame_id, action, seq, received = event
                 if event_kind in ('touch','action'):
-                    self.max_input_delay_ms = max(self.max_input_delay_ms, round(1000*(self.clock()-received)))
+                    delay_ms = round(1000*(self.clock()-received))
+                    self.max_input_delay_ms = max(self.max_input_delay_ms, delay_ms)
+                    if event_kind == 'touch':
+                        self.touch_latencies_ms.append(delay_ms)
+                        if len(self.touch_latencies_ms) > 200:
+                            self.touch_latencies_ms.pop(0)
                 if event_kind == 'ack' and session == self.encoder.session:
                     self.confirmed = True
+                    if self.encoder.pending and self.encoder.pending[0] == frame_id and self.last_send:
+                        self.frame_latencies_ms.append(round(1000 * (self.clock() - self.last_send), 1))
+                        if len(self.frame_latencies_ms) > 100:
+                            self.frame_latencies_ms.pop(0)
                     self.encoder.acknowledge(frame_id)
                     self.last_contact = self.clock()
                 elif event_kind in ('resync','boot'):
@@ -343,17 +369,25 @@ class BridgeLink:
                         continue
                     phase,x,y=action.split(',')
                     self.touch_seq=seq
+                    pending_fid = self.encoder.pending[0] if self.encoder.pending else None
                     if phase=='down':
                         self.touch_frame=None
                         app.handheld.press=None
-                        if frame_id==self.encoder.acknowledged:
+                        if frame_id == self.encoder.acknowledged or (pending_fid is not None and frame_id == pending_fid):
                             self.touch_frame=frame_id
                     # Press feedback may already be in flight at release.
-                    if (self.clock()-received > .5 or not self.touch_frame or
-                            frame_id not in (self.touch_frame,self.encoder.acknowledged)):
+                    if (self.clock()-received > .5 or self.touch_frame is None or
+                            (frame_id not in (self.touch_frame, self.encoder.acknowledged) and
+                             (pending_fid is None or frame_id != pending_fid))):
                         app.handheld.press=None
                         self.touch_frame=None
+                        self.dropped_touches += 1
                         continue
+                    if app.handheld.layout != app.handheld.context():
+                        if self._layout_display is None:
+                            from app import HeadlessDisplayAdapter
+                            self._layout_display = HeadlessDisplayAdapter()
+                        app.render(self._layout_display)
                     app.handheld.contact(phase,int(x),int(y),received)
                     self.dirty=True
                     if phase=='up':
@@ -384,7 +418,14 @@ class BridgeLink:
                 age_ms = (int(self.clock()*1000) - sample[2]) & 0xffffffff
                 received_age = (self.clock() - sample[4]) if len(sample) > 4 else 0.0
                 if age_ms <= 1500 and received_age <= 1.5:
-                    heading, calibrated = self.calibrator.measure(*sample[3])
+                    self.compass_ages_ms.append(age_ms)
+                    if len(self.compass_ages_ms) > 200:
+                        self.compass_ages_ms.pop(0)
+                    heading, calibrated = (
+                        self.calibrator.add_sample(*sample[3])
+                        if getattr(self.calibrator, 'calibrating', False)
+                        else self.calibrator.measure(*sample[3])
+                    )
                     if heading is None:
                         self.sensors.disconnect_compass()
                     else:
@@ -392,6 +433,7 @@ class BridgeLink:
                         self.sensors.compass_sample(heading, calibrated, base_time - age_ms/1000.0)
                         self.compass_sample_count += 1
                 else:
+                    self.stale_compass_samples += 1
                     self.sensors.disconnect_compass()
         if not self.active or self.sending or not self.encoder:
             return

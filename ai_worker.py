@@ -101,6 +101,9 @@ class ChatWorker:
         self.constraints = []
         self.answer_context = ""
         self.messages = []
+        self.pending_prompt = ""
+        self.streaming_text = ""
+        self.last_stream_update = 0.0
         self.process = None
         self.thread = None
         self.cancelled = threading.Event()
@@ -144,6 +147,9 @@ class ChatWorker:
             return True
         self.cancelled.clear()
         self.error = ''
+        self.pending_prompt = '' if previous_answer else prompt
+        self.streaming_text = ''
+        self.last_stream_update = 0.0
         self.status = 'LOADING'
         self.started = time.monotonic()
         self.thread = threading.Thread(target=self._run, args=(prompt,previous_answer), daemon=True)
@@ -156,6 +162,8 @@ class ChatWorker:
             with self.lock:
                 if self.process and self.process.poll() is None:
                     self.process.terminate()
+            self.pending_prompt = ''
+            self.streaming_text = ''
             self.status = 'CANCELLED'
 
     def clear(self):
@@ -225,7 +233,8 @@ class ChatWorker:
                 with self.lock:
                     if self.cancelled.is_set() or self.closed:
                         return
-                    proc = subprocess.Popen([self.server, '-m', self.model, '-ngl', '0', '-t', '4',
+                    threads = os.environ.get('SURVIVEX_AI_THREADS', '3')
+                    proc = subprocess.Popen([self.server, '-m', self.model, '-ngl', '0', '-t', threads,
                         '-c', '1024', '--parallel', '1', '--host', '127.0.0.1', '--port', str(port),
                         '--reasoning', 'off'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL)
@@ -297,11 +306,55 @@ class ChatWorker:
             self.parts = 0
             ordered_steps = bool(re.search(r'\b(?:steps?|procedure)\b', prompt, re.I))
             skipped_fragment = False
+            def stream_chat(req_messages):
+                data = {'messages': req_messages, 'max_tokens': budget,
+                        'temperature': 0.25, 'top_p': 0.9, 'repeat_penalty': 1.08, 'stream': True,
+                        'chat_template_kwargs': {'enable_thinking': False}}
+                request = urllib.request.Request(base + '/v1/chat/completions', data=json.dumps(data).encode(),
+                    headers={'Content-Type': 'application/json'})
+                with urllib.request.urlopen(request, timeout=120) as response:
+                    headers = getattr(response, 'headers', None)
+                    ctype = (headers.get('Content-Type') or '').lower() if headers else ''
+                    if 'text/event-stream' not in ctype:
+                        raw = response.read(65537)
+                        if len(raw) > 65536:
+                            raise RuntimeError('Model output too large')
+                        return json.loads(raw)
+                    parts = []
+                    finish_reason = None
+                    usage = {}
+                    for raw_line in response:
+                        if self.cancelled.is_set():
+                            return {'choices': [{'finish_reason': 'stop', 'message': {'content': ''}}]}
+                        line = raw_line.decode('utf-8', errors='replace').strip()
+                        if not line.startswith('data:'):
+                            continue
+                        payload = line[5:].strip()
+                        if payload == '[DONE]':
+                            break
+                        chunk = json.loads(payload)
+                        if chunk.get('usage'):
+                            usage = chunk['usage']
+                        ch = (chunk.get('choices') or [{}])[0]
+                        delta = ch.get('delta', {}).get('content')
+                        if delta:
+                            parts.append(delta)
+                            now_s = time.monotonic()
+                            if now_s - self.last_stream_update >= 0.20:
+                                self.streaming_text = ''.join(parts)
+                                self.last_stream_update = now_s
+                        if ch.get('finish_reason'):
+                            finish_reason = ch['finish_reason']
+                    full_piece = ''.join(parts)
+                    self.streaming_text = full_piece
+                    return {
+                        'choices': [{'finish_reason': finish_reason or 'stop', 'message': {'content': full_piece}}],
+                        'usage': usage,
+                    }
+
             for part in range(3):
                 self.parts += 1
-                result = post('/v1/chat/completions', {'messages': messages, 'max_tokens': budget,
-                    'temperature': 0.25, 'top_p': 0.9, 'repeat_penalty': 1.08, 'stream': False,
-                    'chat_template_kwargs': {'enable_thinking': False}}, timeout=120)
+                result = stream_chat(messages)
                 if self.cancelled.is_set():
                     return
                 if proc.poll() is not None and proc.returncode != 0:
@@ -379,9 +432,13 @@ class ChatWorker:
                 self.history = self.history if previous_answer else (history + [prompt])[-3:]
                 self.constraints = constraints
                 self.messages = (self.messages + [('You', prompt if not previous_answer else 'Continue'), ('CDC reference' if reference_fallback else 'AI', text[:8192])])[-12:]
+                self.pending_prompt = ''
+                self.streaming_text = ''
                 self.status = 'READY'
         except Exception as exc:
             if not self.cancelled.is_set():
+                self.pending_prompt = ''
+                self.streaming_text = ''
                 self.error = str(exc)[:160] or type(exc).__name__
                 self.status = 'ERROR'
         finally:

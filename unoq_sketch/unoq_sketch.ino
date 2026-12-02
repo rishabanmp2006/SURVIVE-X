@@ -130,6 +130,18 @@ uint8_t lastClkState = HIGH;
 uint32_t lastEncoderEvent = 0;
 uint32_t lastDebounceTime = 0;
 
+// Joystick calibration & diagnostic telemetry (Stage 6.2.3)
+int joyCenterX = 2048, joyCenterY = 2048;
+int joyMinX = 4095, joyMaxX = 0, joyMinY = 4095, joyMaxY = 0;
+int joyLastX = 2048, joyLastY = 2048;
+int joyDeadzone = 450;
+int joyTrigger = 950;
+bool joyInvertX = false, joyInvertY = false, joySwapAxes = false;
+uint32_t joySamples = 0, joyEventsEmitted = 0;
+uint32_t joyHoldStart = 0, joyLastRepeat = 0;
+const char *joyHeldDir = nullptr;
+bool joyDiagActive = false;
+
 // ---------------------------------------------------------------------------
 // QMC5883P Magnetometer State & Telemetry
 // ---------------------------------------------------------------------------
@@ -254,17 +266,30 @@ String acceptPart(int index, int count, String fragment) {
 }
 
 // ---------------------------------------------------------------------------
-// Rasterizer: Polygon Scanline Fill for Navigation Arrow
+// Rasterizer: Polygon Scanline Fill & Pre-Parsed Draw Primitives (Stage 6.2.3)
 // ---------------------------------------------------------------------------
-void fillArrowPolygon(JsonArrayConst op, Adafruit_GFX &surface, int top) {
+constexpr unsigned MaxParsedOps = 320;
+constexpr unsigned MaxTextPool = 4096;
+constexpr unsigned MaxPolyPool = 16;
+
+ParsedOp parsedOps[MaxParsedOps];
+unsigned parsedCount = 0;
+char textPool[MaxTextPool];
+unsigned textPoolLen = 0;
+int16_t polyPool[MaxPolyPool][14];
+unsigned polyPoolCount = 0;
+
+void fillParsedPolygon(int polyIdx, uint16_t color, Adafruit_GFX &surface, int top) {
+  const int16_t *pts = polyPool[polyIdx];
   int x[7], y[7], lo = 239, hi = 0;
   for (int i = 0; i < 7; ++i) {
-    x[i] = op[i + 2][0];
-    y[i] = op[i + 2][1];
+    x[i] = pts[i * 2];
+    y[i] = pts[i * 2 + 1];
     lo = min(lo, y[i]);
     hi = max(hi, y[i]);
   }
   for (int row = lo; row <= hi; ++row) {
+    if (row < top || row >= top + 240) continue;
     int cuts[7], count = 0;
     for (int i = 0, j = 6; i < 7; j = i++) {
       if ((y[i] > row) == (y[j] > row)) continue;
@@ -274,7 +299,7 @@ void fillArrowPolygon(JsonArrayConst op, Adafruit_GFX &surface, int top) {
       cuts[pos] = cross;
     }
     for (int k = 1; k < count; k += 2) {
-      surface.drawFastHLine(cuts[k - 1], row-top, cuts[k] - cuts[k - 1] + 1, op[1].as<int>());
+      surface.drawFastHLine(cuts[k - 1], row - top, cuts[k] - cuts[k - 1] + 1, color);
     }
   }
 }
@@ -287,8 +312,10 @@ GFXcanvas16 band(320, 16);
 uint32_t maxRenderMs = 0, maxMagGapMs = 0;
 void pollMagnetometer();
 void pollInputs();
+void pollTouch();
 
 GFXcanvas16 dial(81,81);
+int dialX = 120, dialY = 60;
 bool animating=false;
 float shownAngle=0, targetAngle=0;
 uint16_t dialColor=0, dialBg=0;
@@ -344,7 +371,7 @@ void animateDial() {
     ++leaseExpirationCount;
     lastArrowDisappearReason = ARROW_REASON_LEASE_EXPIRED;
     paintDial(false);
-    tft.drawRGBBitmap(219, 60, dial.getBuffer(), 81, 81);
+    tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
     return;
   }
   float diff = dialDifference(targetAngle, shownAngle);
@@ -357,69 +384,153 @@ void animateDial() {
   }
   shownAngle = fmodf(shownAngle + step + 360.0f, 360.0f);
   paintDial(true);
-  tft.drawRGBBitmap(219, 60, dial.getBuffer(), 81, 81);
+  tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
   ++dialFramesRendered;
   lastStep = now;
 }
 
-bool paint(JsonArrayConst op, Adafruit_GFX &surface, int top) {
+bool parseOp(JsonArrayConst op) {
   if (op[0] == "b") {
-    for (unsigned i=1; i<op.size(); ++i)
-      if (!paint(op[i], surface, top)) return false;
+    for (unsigned i = 1; i < op.size(); ++i)
+      if (!parseOp(op[i])) return false;
     return true;
   }
-  if (op[0]=="a" && op.size()==5 && dial.getBuffer()) {
-    targetAngle=op[1].as<float>();
-    dialColor=op[2]; dialBg=op[3];
-    if (!animating) shownAngle=targetAngle;
-    int32_t remaining=int32_t(op[4].as<uint32_t>()-commitTick);
+  if (parsedCount >= MaxParsedOps) return false;
+  ParsedOp &p = parsedOps[parsedCount];
+  memset(&p, 0, sizeof(p));
+
+  if (op[0] == "a" && (op.size() == 5 || op.size() >= 7) && dial.getBuffer()) {
+    p.kind = 'a';
+    p.a = op[1].as<int>();
+    p.color = op[2].as<uint16_t>();
+    p.color2 = op[3].as<uint16_t>();
+    p.expiry = op[4].as<uint32_t>();
+    if (op.size() >= 7) {
+      p.b = constrain(op[5].as<int>() - 40, 0, 239);
+      p.c = constrain(op[6].as<int>() - 40, 0, 159);
+    } else {
+      p.b = 219;
+      p.c = 60;
+    }
+    p.minY = p.c;
+    p.maxY = p.c + 80;
+    ++parsedCount;
+    return true;
+  }
+  if (op[0] == "r" && op.size() == 7) {
+    int x = op[1], y = op[2], w = op[3], h = op[4];
+    if (w <= 0 || h <= 0 || x + w > 320 || y + h > 240) return false;
+    p.kind = 'r';
+    p.a = x; p.b = y; p.c = w; p.d = h;
+    p.color = op[5].as<uint16_t>();
+    p.flags = op[6].isNull() ? 0 : 1;
+    p.color2 = p.flags ? op[6].as<uint16_t>() : 0;
+    p.minY = y;
+    p.maxY = y + h - 1;
+    ++parsedCount;
+    return true;
+  }
+  if (op[0] == "l" && op.size() == 6) {
+    int x1 = op[1], y1 = op[2], x2 = op[3], y2 = op[4];
+    p.kind = 'l';
+    p.a = x1; p.b = y1; p.c = x2; p.d = y2;
+    p.color = op[5].as<uint16_t>();
+    p.minY = min(y1, y2);
+    p.maxY = max(y1, y2);
+    ++parsedCount;
+    return true;
+  }
+  if (op[0] == "p" && op.size() == 9) {
+    if (polyPoolCount >= MaxPolyPool) return false;
+    int16_t lo = 239, hi = 0;
+    for (int i = 0; i < 7; ++i) {
+      int16_t px = op[i + 2][0];
+      int16_t py = op[i + 2][1];
+      polyPool[polyPoolCount][i * 2] = px;
+      polyPool[polyPoolCount][i * 2 + 1] = py;
+      lo = min(lo, py);
+      hi = max(hi, py);
+    }
+    p.kind = 'p';
+    p.a = polyPoolCount++;
+    p.color = op[1].as<uint16_t>();
+    p.minY = lo;
+    p.maxY = hi;
+    ++parsedCount;
+    return true;
+  }
+  if (op[0] == "t" && op.size() == 6) {
+    const char *textStr = op[5];
+    if (!textStr) return false;
+    size_t len = strlen(textStr);
+    if (textPoolLen + len + 1 > MaxTextPool) return false;
+    p.kind = 't';
+    p.a = op[1].as<int>();
+    p.b = op[2].as<int>();
+    p.flags = (uint8_t)op[3].as<int>();
+    p.color = op[4].as<uint16_t>();
+    p.c = (int16_t)textPoolLen;
+    p.d = (int16_t)len;
+    memcpy(textPool + textPoolLen, textStr, len + 1);
+    textPoolLen += len + 1;
+    p.minY = p.b;
+    p.maxY = p.b + 8 * max(1, (int)p.flags) - 1;
+    ++parsedCount;
+    return true;
+  }
+  return false;
+}
+
+void drawParsedOp(const ParsedOp &p, Adafruit_GFX &surface, int top, bool buffered) {
+  if (p.kind == 'a') {
+    dialX = p.b;
+    dialY = p.c;
+    targetAngle = (float)p.a;
+    dialColor = p.color;
+    dialBg = p.color2;
+    if (!animating) shownAngle = targetAngle;
+    int32_t remaining = int32_t(p.expiry - commitTick);
     uint32_t ttl = constrain(remaining, 0, 3000);
     arrowPendingTtl = ttl;
     arrowPendingRenewal = true;
     arrowDeadline = millis() + ttl;
     animating = dialFresh(arrowDeadline, millis());
     paintDial(animating);
-    if (&surface == &tft) tft.drawRGBBitmap(219,60,dial.getBuffer(),81,81);
-    else if (top<=140 && top+16>60) surface.drawRGBBitmap(219,60-top,dial.getBuffer(),81,81);
-    return true;
-  }
-  // Rectangle ["r", x, y, w, h, fillColor, strokeColor]
-  if (op[0] == "r" && op.size() == 7) {
-    int x = op[1], y = op[2], w = op[3], h = op[4];
-    if (w <= 0 || h <= 0 || x + w > 320 || y + h > 240) return false;
-    if (x<=259 && x+w>259 && y<=100 && y+h>100) animating=false;
-    surface.fillRect(x, y-top, w, h, op[5].as<int>());
-    if (!op[6].isNull()) {
-      surface.drawRect(x, y-top, w, h, op[6].as<int>());
+    if (!buffered) tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
+    else if (top <= dialY + 80 && top + 16 > dialY) {
+      // Clip band slice of dial(81, 81) into band(320, 16)
+      int y0 = max(top, dialY);
+      int y1 = min(top + 16, dialY + 81);
+      uint16_t *dst = band.getBuffer();
+      const uint16_t *src = dial.getBuffer();
+      for (int y = y0; y < y1; ++y) {
+        memcpy(&dst[(y - top) * 320 + dialX], &src[(y - dialY) * 81], 81 * sizeof(uint16_t));
+      }
     }
-    return true;
+    return;
   }
-
-  // Line ["l", x1, y1, x2, y2, color]
-  if (op[0] == "l" && op.size() == 6) {
-    surface.drawLine(op[1], op[2].as<int>()-top, op[3], op[4].as<int>()-top, op[5].as<int>());
-    return true;
+  if (p.kind == 'r') {
+    if (p.a <= dialX + 40 && p.a + p.c > dialX + 40 && p.b <= dialY + 40 && p.b + p.d > dialY + 40) {
+      if (!activeIsDelta || strcmp(activeScreen, "NAVIGATION") != 0) animating = false;
+    }
+    surface.fillRect(p.a, p.b - top, p.c, p.d, p.color);
+    if (p.flags) surface.drawRect(p.a, p.b - top, p.c, p.d, p.color2);
+    return;
   }
-
-  // Navigation Arrow Polygon ["p", color, [x0,y0], [x1,y1], ...]
-  if (op[0] == "p" && op.size() == 9) {
-    fillArrowPolygon(op, surface, top);
-    return true;
+  if (p.kind == 'l') {
+    surface.drawLine(p.a, p.b - top, p.c, p.d - top, p.color);
+    return;
   }
-
-  // Text ["t", x, y, size, color, "string"]
-  if (op[0] == "t" && op.size() == 6) {
-    int x = op[1], y = op[2], sz = op[3];
-    int color = op[4].as<int>();
-    const char *textStr = op[5];
-    surface.setCursor(x, y-top);
-    surface.setTextSize(sz);
-    surface.setTextColor(color);
-    surface.print(textStr);
-    return true;
+  if (p.kind == 'p') {
+    fillParsedPolygon(p.a, p.color, surface, top);
+    return;
   }
-
-  return false;
+  if (p.kind == 't') {
+    surface.setCursor(p.a, p.b - top);
+    surface.setTextSize(p.flags);
+    surface.setTextColor(p.color);
+    surface.print(textPool + p.c);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -454,7 +565,7 @@ void processProtocolRecord(const char *buf) {
   if (strcmp(kind, "hello") == 0) {
     if (animating) {
       paintDial(false);
-      tft.drawRGBBitmap(219,60,dial.getBuffer(),81,81);
+      tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
       animating=false;
     }
     touchEnabled = doc["body"]["touch"] | false;
@@ -579,20 +690,42 @@ void processProtocolRecord(const char *buf) {
 
     uint32_t start = millis();
     commitMillis=start; commitTick=doc["t_ms"] | 0U;
+
+    // Parse and validate complete frame once before touching display (Stage 6.2.3)
+    parsedCount = 0;
+    textPoolLen = 0;
+    polyPoolCount = 0;
+    for (unsigned i = 0; i < receivedChunks; ++i) {
+      JsonDocument ops;
+      if (deserializeJson(ops, staged[i]) || !parseOp(ops.as<JsonArrayConst>())) {
+        frameState = FRAME_IDLE;
+        Bridge.notify("sx_event", "resync", String(activeSession), acknowledgedFrameId, "INVALID DRAW", ++eventSeq);
+        return;
+      }
+    }
+
     if (!activeIsDelta || strcmp(activeScreen,"NAVIGATION")) animating=false;
     bool buffered = !activeIsDelta && band.getBuffer();
-    for (int top=0; top<240; top += buffered ? 16 : 240) {
-      if (buffered) band.fillScreen(0);
-      Adafruit_GFX &surface = buffered ? static_cast<Adafruit_GFX&>(band) : static_cast<Adafruit_GFX&>(tft);
-      for (unsigned i=0; i<receivedChunks; ++i) {
-        JsonDocument ops;
-        if (deserializeJson(ops, staged[i]) || !paint(ops.as<JsonArrayConst>(), surface, top)) {
-          frameState = FRAME_IDLE;
-          Bridge.notify("sx_event","resync",String(activeSession),acknowledgedFrameId,"INVALID DRAW",++eventSeq);
-          return;
+    if (buffered) {
+      for (int top = 0; top < 240; top += 16) {
+        band.fillScreen(0);
+        for (unsigned i = 0; i < parsedCount; ++i) {
+          if (parsedOps[i].maxY < top || parsedOps[i].minY >= top + 16) continue;
+          drawParsedOp(parsedOps[i], band, top, true);
         }
+        tft.drawRGBBitmap(0, top, band.getBuffer(), 320, 16);
+        pollTouch();
+        pollInputs();
+        pollMagnetometer();
       }
-      if (buffered) tft.drawRGBBitmap(0,top,band.getBuffer(),320,16);
+    } else {
+      tft.startWrite();
+      for (unsigned i = 0; i < parsedCount; ++i) {
+        drawParsedOp(parsedOps[i], tft, 0, false);
+      }
+      tft.endWrite();
+      pollTouch();
+      pollInputs();
       pollMagnetometer();
     }
     uint32_t renderDuration = millis() - start;
@@ -614,7 +747,7 @@ void processProtocolRecord(const char *buf) {
 // Joystick & Rotary Encoder Sampling Loop
 // ---------------------------------------------------------------------------
 void pollInputs() {
-  if (!guiActive || !controlsEnabled) return; // Prevent unconnected floating analog pins from flooding bridge
+  if (!joyDiagActive && (!guiActive || !controlsEnabled)) return; // Prevent unconnected floating analog pins from flooding bridge
   uint32_t now = millis();
 
   // 1. Rotary Encoder Quadrature Decoding (Sampled every loop)
@@ -624,12 +757,12 @@ void pollInputs() {
       uint8_t dt = digitalRead(ENC_DT_PIN);
       // Debounce & rate limiting: enforce >= 20ms between distinct detents
       if (now - lastEncoderEvent >= 20) {
-        if (dt != clk) {
-          // Clockwise rotation -> scroll forward (DOWN)
-          Bridge.notify("sx_event", "action", String(activeSession), acknowledgedFrameId, "DOWN", ++eventSeq);
-        } else {
-          // Counter-clockwise rotation -> scroll backward (UP)
-          Bridge.notify("sx_event", "action", String(activeSession), acknowledgedFrameId, "UP", ++eventSeq);
+        if (guiActive && controlsEnabled) {
+          if (dt != clk) {
+            Bridge.notify("sx_event", "action", String(activeSession), acknowledgedFrameId, "DOWN", ++eventSeq);
+          } else {
+            Bridge.notify("sx_event", "action", String(activeSession), acknowledgedFrameId, "UP", ++eventSeq);
+          }
         }
         lastEncoderEvent = now;
       }
@@ -646,39 +779,61 @@ void pollInputs() {
   int sel = digitalRead(JOY_SEL_PIN);
   int back = digitalRead(ENC_SW_PIN);
 
-  // 12-bit ADC (0 - 4095). Neutral center range: 1200 - 2800
+  joyLastX = rawX;
+  joyLastY = rawY;
+  if (rawX < joyMinX) joyMinX = rawX;
+  if (rawX > joyMaxX) joyMaxX = rawX;
+  if (rawY < joyMinY) joyMinY = rawY;
+  if (rawY > joyMaxY) joyMaxY = rawY;
+  ++joySamples;
+
+  int dx = joySwapAxes ? (rawY - joyCenterY) : (rawX - joyCenterX);
+  int dy = joySwapAxes ? (rawX - joyCenterX) : (rawY - joyCenterY);
+  if (joyInvertX) dx = -dx;
+  if (joyInvertY) dy = -dy;
+
   const char *action = nullptr;
 
   if (sel == LOW && lastSelState == HIGH) {
     action = "SELECT"; // Joystick Click -> Select
   } else if (back == LOW && lastBackState == HIGH) {
     action = "BACK";   // Encoder Push -> Back/Cancel
-  } else if (joyArmed) {
-    if (rawX < 800) {
-      action = "LEFT";
-      joyArmed = false;
-    } else if (rawX > 3200) {
-      action = "RIGHT";
-      joyArmed = false;
-    } else if (rawY < 800) {
-      action = "UP";
-      joyArmed = false;
-    } else if (rawY > 3200) {
-      action = "DOWN";
-      joyArmed = false;
+  } else {
+    const char *dir = nullptr;
+    if (abs(dx) >= abs(dy)) {
+      if (dx < -joyTrigger) dir = "LEFT";
+      else if (dx > joyTrigger) dir = "RIGHT";
+    } else {
+      if (dy < -joyTrigger) dir = "UP";
+      else if (dy > joyTrigger) dir = "DOWN";
     }
-  }
 
-  // Re-arm joystick when returned to neutral deadzone
-  if (!joyArmed && rawX >= 1200 && rawX <= 2800 && rawY >= 1200 && rawY <= 2800) {
-    joyArmed = true;
+    if (dir == nullptr) {
+      // Re-arm only inside hysteresis deadzone
+      if (abs(dx) <= joyDeadzone && abs(dy) <= joyDeadzone) {
+        joyArmed = true;
+        joyHeldDir = nullptr;
+      }
+    } else if (joyArmed) {
+      action = dir;
+      joyArmed = false;
+      joyHeldDir = dir;
+      joyHoldStart = now;
+      joyLastRepeat = now;
+    } else if (joyHeldDir == dir && (now - joyHoldStart >= 450) && (now - joyLastRepeat >= 220)) {
+      action = dir;
+      joyLastRepeat = now;
+    }
   }
 
   lastSelState = sel;
   lastBackState = back;
 
   if (action) {
-    Bridge.notify("sx_event", "action", String(activeSession), acknowledgedFrameId, String(action), ++eventSeq);
+    ++joyEventsEmitted;
+    if (guiActive && controlsEnabled) {
+      Bridge.notify("sx_event", "action", String(activeSession), acknowledgedFrameId, String(action), ++eventSeq);
+    }
   }
 }
 
@@ -794,7 +949,7 @@ void pollMagnetometer() {
         }
         k_mutex_unlock(&telemetryMutex);
       }
-      qmcNext = now + 90; // Maintain steady ~10Hz rate
+      qmcNext = now + 75; // Maintain steady ~13.3Hz rate
 
       if (emitNow) {
         char payload[32];
@@ -890,7 +1045,7 @@ String onNavLease(String sess, float target, uint32_t ttlMs) {
     animating = false;
     lastArrowDisappearReason = ARROW_REASON_EXPLICIT_CLEAR;
     paintDial(false);
-    tft.drawRGBBitmap(219, 60, dial.getBuffer(), 81, 81);
+    tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
     return String("OK,CLEARED");
   }
   targetAngle = target;
@@ -902,6 +1057,31 @@ String onNavLease(String sess, float target, uint32_t ttlMs) {
   }
   animating = fresh;
   return String("OK,") + String(arrowDeadline);
+}
+
+String onJoyDiag() {
+  joyDiagActive = true;
+  int sel = digitalRead(JOY_SEL_PIN);
+  int back = digitalRead(ENC_SW_PIN);
+  char buf[256];
+  snprintf(buf, sizeof(buf),
+           "{\"x\":%d,\"y\":%d,\"min_x\":%d,\"max_x\":%d,\"min_y\":%d,\"max_y\":%d,\"cx\":%d,\"cy\":%d,\"sel\":%d,\"back\":%d,\"samples\":%lu,\"events\":%lu,\"armed\":%d,\"res\":12}",
+           joyLastX, joyLastY, joyMinX == 4095 ? joyLastX : joyMinX, joyMaxX,
+           joyMinY == 4095 ? joyLastY : joyMinY, joyMaxY, joyCenterX, joyCenterY,
+           sel == LOW ? 1 : 0, back == LOW ? 1 : 0,
+           (unsigned long)joySamples, (unsigned long)joyEventsEmitted, joyArmed ? 1 : 0);
+  return String(buf);
+}
+
+String onJoyConfig(int cx, int cy, int dz, int trig, int invX, int invY, int swapAxes) {
+  joyCenterX = constrain(cx, 200, 3895);
+  joyCenterY = constrain(cy, 200, 3895);
+  joyDeadzone = constrain(dz, 100, 1200);
+  joyTrigger = constrain(trig, joyDeadzone + 100, 1900);
+  joyInvertX = (invX != 0);
+  joyInvertY = (invY != 0);
+  joySwapAxes = (swapAxes != 0);
+  return String("OK");
 }
 
 // ---------------------------------------------------------------------------
@@ -1131,6 +1311,8 @@ void setup() {
   Bridge.provide_safe("sx_touch_diag", onTouchDiag);
   Bridge.provide_safe("sx_nav_lease", onNavLease);
   Bridge.provide_safe("sx_mag_telemetry", onMagTelemetry);
+  Bridge.provide_safe("sx_joy_diag", onJoyDiag);
+  Bridge.provide_safe("sx_joy_config", onJoyConfig);
 
   // Notify Linux Host that MCU has booted
   Bridge.notify("sx_event", "boot", "", 0, "", 1);

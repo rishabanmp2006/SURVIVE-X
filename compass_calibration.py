@@ -14,9 +14,50 @@ import math
 import os
 import tempfile
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import navigation as nav
+
+
+def circular_mean_deg(angles: Sequence[float]) -> Optional[float]:
+    """Compute circular mean of heading angles in degrees [0, 360)."""
+    valid = [float(a) for a in angles if nav.finite_number(a)]
+    if not valid:
+        return None
+    sin_sum = sum(math.sin(math.radians(a)) for a in valid)
+    cos_sum = sum(math.cos(math.radians(a)) for a in valid)
+    if abs(sin_sum) < 1e-9 and abs(cos_sum) < 1e-9:
+        return None
+    return math.degrees(math.atan2(sin_sum, cos_sum)) % 360.0
+
+
+def circular_resultant_length(angles: Sequence[float]) -> float:
+    """Mean resultant length R in [0, 1]; values near 1 indicate tight clustering."""
+    valid = [float(a) for a in angles if nav.finite_number(a)]
+    if not valid:
+        return 0.0
+    sin_sum = sum(math.sin(math.radians(a)) for a in valid) / len(valid)
+    cos_sum = sum(math.cos(math.radians(a)) for a in valid) / len(valid)
+    return math.hypot(sin_sum, cos_sum)
+
+
+def compute_mounting_offset(measured_headings: Sequence[float], reference_heading_deg: float = 0.0) -> Tuple[Optional[float], str]:
+    """Compute mounting offset in (-180, 180] so (measured + offset) == reference."""
+    if not nav.finite_number(reference_heading_deg):
+        return None, "Reference heading must be finite"
+    valid = [float(a) for a in measured_headings if nav.finite_number(a)]
+    if len(valid) < 3:
+        return None, f"Insufficient alignment samples: {len(valid)} < 3"
+    r_len = circular_resultant_length(valid)
+    if r_len < 0.85:
+        return None, f"Unstable alignment samples (spread R={r_len:.2f} < 0.85); hold device steady and level"
+    mean_meas = circular_mean_deg(valid)
+    if mean_meas is None:
+        return None, "Unable to compute circular mean"
+    offset = ((float(reference_heading_deg) - mean_meas + 180.0) % 360.0) - 180.0
+    if offset == -180.0:
+        offset = 180.0
+    return round(offset, 2), "Mounting alignment computed"
 
 
 class CompassCalibrator:
@@ -46,9 +87,29 @@ class CompassCalibrator:
         self.max_z = float("-inf")
         self.last_raw = (0.0, 0.0, 0.0)
         self.last_heading: Optional[float] = None
+        self.sectors_hit: set[int] = set()
+        self.calibrating: bool = False
 
         if self.cal_file and self.cal_file.is_file():
             self.load(self.cal_file)
+
+    def begin_calibration(self):
+        """Reset sample envelope to collect a fresh 360-degree level rotation."""
+        if self.cal_file and self.cal_file.is_file():
+            self.backup_calibration()
+        self.sample_count = 0
+        self.min_x = float("inf")
+        self.max_x = float("-inf")
+        self.min_y = float("inf")
+        self.max_y = float("-inf")
+        self.min_z = float("inf")
+        self.max_z = float("-inf")
+        self.sectors_hit = set()
+        self.calibrating = True
+
+    def coverage_progress(self) -> Tuple[int, int]:
+        """Return (sectors_covered, total_sectors=8)."""
+        return len(self.sectors_hit), 8
 
     def add_sample(self, x: float, y: float, z: float) -> Tuple[Optional[float], bool]:
         """
@@ -70,6 +131,13 @@ class CompassCalibrator:
         self.max_y = max(self.max_y, y)
         self.min_z = min(self.min_z, z)
         self.max_z = max(self.max_z, z)
+
+        if self.max_x > self.min_x and self.max_y > self.min_y:
+            cx = (self.max_x + self.min_x) / 2.0
+            cy = (self.max_y + self.min_y) / 2.0
+            if x != cx or y != cy:
+                ang = math.degrees(math.atan2(y - cy, x - cx)) % 360.0
+                self.sectors_hit.add(int(ang // 45) % 8)
 
         return self.measure(x, y, z)
 
@@ -137,10 +205,52 @@ class CompassCalibrator:
         self.mounting_offset_deg = 0.0
         self.provenance = "operator horizontal rotation"
         self.is_calibrated = True
+        self.calibrating = False
 
         if self.cal_file:
             self.save(self.cal_file)
         return True, "Calibration completed successfully"
+
+    def align_mounting_offset(self, measured_headings: Sequence[float], reference_heading_deg: float = 0.0) -> Tuple[bool, str]:
+        """Set mounting_offset_deg from steady level samples pointed at a known magnetic reference."""
+        if not self.is_calibrated:
+            return False, "Complete magnetic calibration before mounting alignment"
+        # Remove any previous mounting offset from the measured readings if already applied
+        unaligned = [(float(h) - self.mounting_offset_deg) % 360.0 for h in measured_headings if nav.finite_number(h)]
+        offset, msg = compute_mounting_offset(unaligned, reference_heading_deg)
+        if offset is None:
+            return False, msg
+        self.mounting_offset_deg = offset
+        self.provenance = "operator magnetic + mounting alignment"
+        if self.cal_file:
+            self.backup_calibration()
+            self.save(self.cal_file)
+        return True, f"Aligned (offset {offset:+.1f}°)"
+
+    def backup_path(self) -> Optional[Path]:
+        if not self.cal_file:
+            return None
+        return self.cal_file.with_suffix(self.cal_file.suffix + ".bak")
+
+    def backup_calibration(self) -> bool:
+        bkp = self.backup_path()
+        if not bkp or not self.cal_file or not self.cal_file.is_file():
+            return False
+        try:
+            bkp.write_bytes(self.cal_file.read_bytes())
+            return True
+        except OSError:
+            return False
+
+    def restore_backup(self) -> Tuple[bool, str]:
+        bkp = self.backup_path()
+        if not bkp or not bkp.is_file():
+            return False, "No backup calibration profile found"
+        if not self.load(bkp):
+            return False, "Backup calibration profile is invalid"
+        if self.cal_file:
+            self.save(self.cal_file)
+        return True, "Restored backup calibration"
 
     def save(self, path: Path):
         """Persists calibration parameters atomically to JSON."""

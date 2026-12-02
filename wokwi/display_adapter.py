@@ -76,7 +76,7 @@ class TFTDisplay(DisplayAdapter):
 
     def draw_nav_arrow(self, cx, cy, radius, angle_deg, status, label):
         if (getattr(self, "local_arrow", False) and status == "OK" and angle_deg is not None
-                and (cx, cy, radius) in ((259, 100, 40), (160, 98, 52), (160, 102, 55)) and label != "NORTH"):
+                and (cx, cy, radius) in ((259, 100, 40), (160, 100, 38), (160, 98, 52), (160, 102, 55)) and label != "NORTH"):
             color = Colors.GREEN if abs(angle_deg)<15 else Colors.CYAN if abs(angle_deg)<90 else Colors.AMBER
             self.ops.append(['a', round(angle_deg), rgb565(color), rgb565(self.background or Colors.BG),
                              (self.arrow_tick + self.arrow_ttl_ms) & 0xffffffff, cx, cy, radius])

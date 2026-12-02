@@ -43,6 +43,8 @@ def main():
     parser.add_argument('--touch-test', action='store_true', help='Run interactive touch verification loop and exit')
     parser.add_argument('--touch-calibration', type=Path, help='Operator calibrated XPT2046 profile')
     parser.add_argument('--compass-calibration', type=Path, help='Explicit QMC5883P calibration JSON')
+    parser.add_argument('--joy-calibration', type=Path, help='Explicit analog joystick calibration JSON')
+    parser.add_argument('--joy-diag', action='store_true', help='Run standalone analog joystick ADC diagnostic and exit')
     parser.add_argument('--waypoints')
     parser.add_argument('--declination',type=float,help='verified local east-positive magnetic declination in degrees')
     parser.add_argument('--gnss-port',help='explicit GNSS NMEA serial device, if installed')
@@ -67,6 +69,36 @@ def main():
             return 1
         try:
             run_touch_test(bridge, args.touch_calibration)
+        finally:
+            bridge.disconnect()
+        return 0
+    if args.joy_diag:
+        import json
+        from arduino.router_bridge import Bridge
+        from joystick_calibration import JoystickCalibrator, diagnose_joystick_telemetry
+        bridge = Bridge()
+        if not bridge.connect(timeout=2):
+            print("Router Bridge unavailable", file=sys.stderr)
+            return 1
+        joy_cal = JoystickCalibrator(args.joy_calibration)
+        print("=== SURVIVE-X Standalone Analog Joystick Diagnostic (VRX=A0, VRY=A1, SW=D4) ===")
+        print("Move joystick through full X/Y travel and click button. Press Ctrl+C to stop.\n")
+        t_start = time.monotonic()
+        try:
+            while True:
+                raw = bridge.call('sx_joy_diag', timeout=0.5)
+                if isinstance(raw, str) and raw.startswith('{'):
+                    d = json.loads(raw)
+                    nx, ny = joy_cal.normalize(d['x'], d['y'])
+                    elapsed = max(0.1, time.monotonic() - t_start)
+                    hz = d['samples'] / elapsed
+                    status = diagnose_joystick_telemetry(d)
+                    print(f"X={d['x']:4d} [{d['min_x']:4d}..{d['max_x']:4d}] Y={d['y']:4d} [{d['min_y']:4d}..{d['max_y']:4d}] "
+                          f"Norm=({nx:+.2f},{ny:+.2f}) SW={d['sel']} BACK={d['back']} Ev={d['events']} Rate={hz:.1f}Hz | {status}",
+                          flush=True)
+                time.sleep(0.1)
+        except KeyboardInterrupt:
+            pass
         finally:
             bridge.disconnect()
         return 0
@@ -215,24 +247,38 @@ def main():
                     ghost=GhostRuntime(Path(args.waypoints).parent, args.motion_fifo, args.ghost_limit),recorder=journey.configured(args),handheld=True,global_db=args.global_db,live_start=True)
     ui.sensor_mode=navigation.SensorMode.LIVE_GNSS
     import json
+    from joystick_calibration import JoystickCalibrator
     points = json.loads(args.touch_calibration.read_text()) if args.touch_calibration else None
+    joy_cal = JoystickCalibrator(args.joy_calibration)
+    ui.joy_calibrator = joy_cal
+    ui.compass_calibrator = calibration
     link=BridgeLink(calibrator=calibration, touch_points=points, ui_metrics=args.ui_metrics)
+    joy_pushed = False
     try:
         next_metrics = 0
         last_error = None
         while running and ui.running:
             link.update(ui,ui.tick())
+            if link.connected and not joy_pushed and not link.sending:
+                try:
+                    link.work.put_nowait(('joy_config', joy_cal.mcu_config()))
+                    joy_pushed = True
+                except Exception:
+                    pass
             if args.ui_metrics and time.monotonic() >= next_metrics:
                 print("UI metrics", json.dumps(dict(mcu=link.get_magnetometer_telemetry(),
-                      compass_coalesced=link.coalesced_compass, input_queue_max_ms=link.max_input_delay_ms)), flush=True)
+                      compass_coalesced=link.coalesced_compass, input_queue_max_ms=link.max_input_delay_ms,
+                      dropped_touches=link.dropped_touches, stale_compass=link.stale_compass_samples)), flush=True)
                 next_metrics = time.monotonic()+2
             if link.error != last_error:
                 if link.error:
                     print(f'Bridge: {link.error}',file=sys.stderr,flush=True)
                 elif last_error:
                     print('Bridge: connected',file=sys.stderr,flush=True)
+                    joy_pushed = False
                 last_error = link.error
-            time.sleep(0.02)
+            active_loop = link.dirty or ui.ai.status in ('LOADING', 'GENERATING')
+            time.sleep(0.005 if active_loop else 0.01)
     finally:
         if wireless_receiver: wireless_receiver.close()
         if reader: reader.close()

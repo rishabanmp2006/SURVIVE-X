@@ -987,6 +987,12 @@ class Handheld:
             for role, message in ui.ai.messages:
                 ink = CREAM if role == 'You' else TEXT_WHITE
                 lines.extend((role, t, ink) for t in display.wrap_text(role + ': ' + message, 292, 'med'))
+            pending_prompt = getattr(ui.ai, 'pending_prompt', '')
+            streaming_text = getattr(ui.ai, 'streaming_text', '')
+            if pending_prompt and ui.ai.status in ('LOADING', 'GENERATING'):
+                lines.extend(('You', t, CREAM) for t in display.wrap_text('You: ' + pending_prompt, 292, 'med'))
+            if streaming_text and ui.ai.status == 'GENERATING':
+                lines.extend(('AI', t, TEXT_WHITE) for t in display.wrap_text('AI: ' + streaming_text + ' |', 292, 'med'))
             if ui.ai.error:
                 lines.extend(('Error', t, AMBER) for t in display.wrap_text(ui.ai.error, 292, 'med'))
 
@@ -1127,7 +1133,52 @@ class Handheld:
                 status_txt = "13Hz Calibrated" if state.compass and state.compass.is_calibrated else "Uncalibrated"
                 display.draw_text(200, 185, status_txt, size='small', color=GREEN if state.compass and state.compass.is_calibrated else AMBER)
 
-                row(198, [('Sensor details', 'sensor_details'), ('Overview', 'back')], 36)
+                row(198, [('Calibrate', 'compass_cal'), ('Details', 'sensor_details'), ('Overview', 'back')], 36)
+
+            elif self.page == 4:
+                # Compass Calibration & Mounting Alignment Wizard (Stage 6.2.3)
+                back('Compass Calibration')
+                cal = getattr(ui, 'compass_calibrator', None)
+                if cal is None:
+                    from compass_calibration import CompassCalibrator
+                    cal = CompassCalibrator()
+                    ui.compass_calibrator = cal
+                cov, total = cal.coverage_progress()
+                diag = cal.diagnostics()
+                align_samples = getattr(self, 'align_samples', [])
+
+                display.draw_rect(4, 30, 312, 82, PANEL, border_color=EDGE)
+                display.draw_text(10, 35, "STEP 1: MAGNETIC CALIBRATION (LEVEL 360°)", size='small', color=CYAN)
+                cal_state = "COLLECTING..." if cal.calibrating else ("CALIBRATED" if cal.is_calibrated else "UNCALIBRATED")
+                display.draw_text(10, 49, f"Status: {cal_state}  Samples: {cal.sample_count}", size='small', color=GREEN if cal.is_calibrated else AMBER)
+                display.draw_text(10, 63, f"Sector Coverage: {cov}/{total}  Span: {diag['span_x']:.0f}x{diag['span_y']:.0f}", size='small', color=TEXT_WHITE)
+                display.draw_text(10, 77, "Hold device level (no tilt compensation).", size='small', color=MUTED)
+                display.draw_text(10, 91, f"Mount Offset: {cal.mounting_offset_deg:+.1f}°  Raw: {diag['heading_deg'] if diag['heading_deg'] is not None else '---'}°", size='small', color=CYAN)
+
+                display.draw_rect(4, 116, 312, 40, SURFACE, border_color=EDGE)
+                display.draw_text(10, 121, "STEP 2: MOUNTING ALIGNMENT (FACE NORTH 0°)", size='small', color=CYAN)
+                display.draw_text(10, 136, f"Point forward edge North & tap Align ({len(align_samples)} pts)", size='small', color=TEXT_WHITE)
+
+                row(160, [('Start Cal', 'cal_start'), ('Complete', 'cal_complete')], 34)
+                row(198, [('Sample N', 'cal_sample_n'), ('Align 0°', 'cal_align'), ('Restore', 'cal_restore')], 36)
+
+            elif self.page == 5:
+                # Analog Joystick Calibration Screen (Stage 6.2.3)
+                back('Joystick Calibration')
+                jcal = getattr(ui, 'joy_calibrator', None)
+                if jcal is None:
+                    from joystick_calibration import JoystickCalibrator
+                    jcal = JoystickCalibrator()
+                    ui.joy_calibrator = jcal
+                p = jcal.profile
+                display.draw_rect(4, 32, 312, 114, PANEL, border_color=EDGE)
+                display.draw_text(10, 38, "ANALOG JOYSTICK PROFILE (VRX=A0, VRY=A1, SW=D4)", size='small', color=CYAN)
+                display.draw_text(10, 56, f"Center: ({p.center_x}, {p.center_y})  Deadzone: {p.deadzone}  Trigger: {p.trigger}", size='small', color=TEXT_WHITE)
+                display.draw_text(10, 74, f"X Range: {p.min_x}..{p.max_x}   Y Range: {p.min_y}..{p.max_y}", size='small', color=TEXT_WHITE)
+                display.draw_text(10, 92, f"Invert X: {'YES' if p.invert_x else 'NO'}   Invert Y: {'YES' if p.invert_y else 'NO'}   Swap: {'YES' if p.swap_axes else 'NO'}", size='small', color=CREAM)
+                display.draw_text(10, 114, "Note: Run --joy-diag on UNO Q for live ADC inspection.", size='small', color=MUTED)
+                row(156, [('Invert X', 'joy_inv_x'), ('Invert Y', 'joy_inv_y'), ('Swap XY', 'joy_swap')], 36)
+                row(198, [('Restore Defaults', 'joy_reset'), ('Back', 'back')], 36)
 
             elif self.page == 1:
                 back('Sensor Details')
@@ -1177,8 +1228,8 @@ class Handheld:
                 display.draw_text(10, 136, "HARDWARE: Qualcomm QRB2210 + STM32U585 MCU", size='small', color=TEXT_WHITE)
                 display.draw_text(10, 150, "TOUCH: XPT2046 Software SPI (100Hz target, RMSE 5.94px)", size='small', color=MUTED)
 
-                row(172, [('Tactical Compass', 'compass_dial'), ('Diagnostics', 'sensor_details')], 30)
-                row(204, [('Sensor Mode', 'mode'), ('Coordinates', 'coords'), ('Saved Places', 'saved')], 30)
+                row(172, [('Tactical Compass', 'compass_dial'), ('Compass Cal', 'compass_cal'), ('Joystick', 'joy_cal')], 30)
+                row(204, [('Sensor Mode', 'mode'), ('Coordinates', 'coords'), ('Diagnostics', 'sensor_details')], 30)
 
         elif screen == getattr(Screen, 'STARTUP', None):
             # Dedicated Branded Startup Screen (Stage 6.2.2)
@@ -1426,8 +1477,20 @@ class Handheld:
             if self.layout != self.context() or not self.targets:
                 return
             if self.editor and action in (Action.UP, Action.DOWN):
-                columns = 10
-                self.focus = (self.focus + (columns if action == Action.DOWN else -columns)) % len(self.targets)
+                cur_x, cur_y, cur_w, cur_h, _ = self.targets[self.focus % len(self.targets)]
+                cx = cur_x + cur_w // 2
+                cy = cur_y + cur_h // 2
+                if action == Action.DOWN:
+                    cands = [(i, t) for i, t in enumerate(self.targets) if t[1] > cur_y + 4]
+                    if not cands:
+                        cands = list(enumerate(self.targets))
+                    best = min(cands, key=lambda it: (it[1][1], abs((it[1][0] + it[1][2] // 2) - cx)))
+                else:
+                    cands = [(i, t) for i, t in enumerate(self.targets) if t[1] < cur_y - 4]
+                    if not cands:
+                        cands = list(enumerate(self.targets))
+                    best = min(cands, key=lambda it: (-it[1][1], abs((it[1][0] + it[1][2] // 2) - cx)))
+                self.focus = best[0]
             elif ui.current_screen == Screen.HOME and action in (Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT):
                 # 6-Tile grid navigation (3 cols x 2 rows)
                 if action == Action.DOWN:
@@ -1633,12 +1696,81 @@ class Handheld:
                 return
             self.back()
         elif cmd == 'send':
-            if ui.ai_input.strip() == '/reset':
+            q = ui.ai_input.strip()
+            if q == '/reset':
+                self.editor = None
                 self.modal = 'clear'
                 self.focus = 0
+            elif not q:
+                ui.set_notification('Enter a question first')
+            elif ui.ai.status in ('LOADING', 'GENERATING') or (getattr(ui.ai, 'thread', None) and ui.ai.thread.is_alive()):
+                ui.set_notification('AI generation already in progress')
             else:
+                self.editor = None
+                self.page = 0
+                self.focus = 0
+                ui.current_screen = Screen.ASSISTANT_INFO
                 ui.ai_focus = 1
                 ui._handle_action(Action.SELECT, None)
+        elif cmd == 'compass_cal':
+            self.go(Screen.STATUS)
+            self.page = 4
+            self.focus = 0
+        elif cmd == 'cal_start':
+            cal = getattr(ui, 'compass_calibrator', None)
+            if cal is None:
+                from compass_calibration import CompassCalibrator
+                cal = CompassCalibrator()
+                ui.compass_calibrator = cal
+            cal.begin_calibration()
+            self.align_samples = []
+            ui.set_notification('Rotate device level 360°')
+        elif cmd == 'cal_complete':
+            cal = getattr(ui, 'compass_calibrator', None)
+            if cal:
+                ok, msg = cal.complete_calibration()
+                ui.set_notification(msg)
+        elif cmd == 'cal_sample_n':
+            state = ui.navigation_state()
+            if state.compass and state.compass.validate()[0]:
+                self.align_samples = getattr(self, 'align_samples', []) + [state.compass.magnetic_heading_deg]
+                ui.set_notification(f'Alignment samples: {len(self.align_samples)}')
+            else:
+                ui.set_notification('No live compass reading')
+        elif cmd == 'cal_align':
+            cal = getattr(ui, 'compass_calibrator', None)
+            samples = getattr(self, 'align_samples', [])
+            if cal:
+                ok, msg = cal.align_mounting_offset(samples, 0.0)
+                if ok:
+                    self.align_samples = []
+                ui.set_notification(msg)
+        elif cmd == 'cal_restore':
+            cal = getattr(ui, 'compass_calibrator', None)
+            if cal:
+                ok, msg = cal.restore_backup()
+                ui.set_notification(msg)
+        elif cmd == 'joy_cal':
+            self.go(Screen.STATUS)
+            self.page = 5
+            self.focus = 0
+        elif cmd in ('joy_inv_x', 'joy_inv_y', 'joy_swap', 'joy_reset'):
+            jcal = getattr(ui, 'joy_calibrator', None)
+            if jcal is None:
+                from joystick_calibration import JoystickCalibrator
+                jcal = JoystickCalibrator()
+                ui.joy_calibrator = jcal
+            if cmd == 'joy_inv_x':
+                jcal.profile.invert_x = not jcal.profile.invert_x
+            elif cmd == 'joy_inv_y':
+                jcal.profile.invert_y = not jcal.profile.invert_y
+            elif cmd == 'joy_swap':
+                jcal.profile.swap_axes = not jcal.profile.swap_axes
+            elif cmd == 'joy_reset':
+                jcal.restore_defaults()
+            if jcal.cal_file:
+                jcal.save(jcal.cal_file)
+            ui.set_notification('Joystick profile updated')
         elif cmd == 'continue':
             ui.ai.continue_answer()
         elif cmd == 'cancel':
