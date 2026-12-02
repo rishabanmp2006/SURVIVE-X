@@ -117,8 +117,8 @@ class Stage623OptimizationTests(unittest.TestCase):
         self.assertEqual(self.ui.ai_input, 'Duplicate question')
 
     def test_survival_system_prompt_persistence_and_cancellation(self):
-        self.assertIn('stranded', DEFAULT_SYSTEM_PROMPT.lower())
-        self.assertIn('do not assume access to specialized tools', DEFAULT_SYSTEM_PROMPT.lower())
+        self.assertIn('practical', DEFAULT_SYSTEM_PROMPT.lower())
+        self.assertIn('do not assume specialized gear', DEFAULT_SYSTEM_PROMPT.lower())
 
         captured_sys = []
         def fake_urlopen(req, timeout=10):

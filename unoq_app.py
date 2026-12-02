@@ -39,6 +39,7 @@ def main():
     parser.add_argument('--database', default=str(Path(__file__).with_name('places.db')), help='Places database (default: places.db)')
     parser.add_argument('--navigation-only', action='store_true', help='Run without AI model or inference server')
     parser.add_argument('--terminal-diag', action='store_true', help='Run terminal diagnostic loop without graphical display bridge')
+    parser.add_argument('--compass-diag', action='store_true', help='Run synchronized compass tracking diagnostic loop')
     parser.add_argument('--ui-metrics', action='store_true', help='Print graphical runtime diagnostics every two seconds')
     parser.add_argument('--touch-test', action='store_true', help='Run interactive touch verification loop and exit')
     parser.add_argument('--touch-calibration', type=Path, help='Operator calibrated XPT2046 profile')
@@ -164,6 +165,52 @@ def main():
     signal.signal(signal.SIGINT,stop)
 
     if reader: reader.start()
+
+    if args.compass_diag:
+        wp_mgr = navigation.WaypointManager(args.waypoints)
+        target_wp = wp_mgr.get_active_waypoint()
+        link = BridgeLink(calibrator=calibration, sensor_only=True, ui_metrics=True)
+        endpoint = SimpleNamespace(live_sensors=sensors)
+        t0 = time.monotonic()
+        next_print = 0.0
+        print(f"=== SURVIVE-X Compass Tracking Diagnostic (cal={cal_file}) ===", flush=True)
+        print(f"Axis mapping: revX={calibration.reverse_x} revY={calibration.reverse_y} revZ={calibration.reverse_z} "
+              f"swapXY={getattr(calibration, 'swap_xy', False)} mount={calibration.mounting_offset_deg:+.1f}deg", flush=True)
+        try:
+            while running:
+                link.update(endpoint)
+                now_m = time.monotonic()
+                if now_m < next_print:
+                    time.sleep(0.02)
+                    continue
+                next_print = now_m + 0.25
+                rx, ry, rz = calibration.last_raw
+                cvec = calibration.calibrated_vector(rx, ry, rz) or (0.0, 0.0, 0.0)
+                gps = sensors.gps()
+                compass = sensors.compass()
+                state = navigation.NavigationState.from_readings(gps, compass, args.declination)
+                sol = state.to_destination(target_wp)
+                mag_h = compass.magnetic_heading_deg if compass else None
+                host_target = sol.turn_angle_deg if sol.turn_angle_deg is not None else ((0.0 - mag_h + 360.0) % 360.0 if mag_h is not None else None)
+                tel = link.get_magnetometer_telemetry() or {}
+                mcu_tgt = tel.get('target_deg') if isinstance(tel, dict) else None
+                mcu_shw = tel.get('shown_deg') if isinstance(tel, dict) else None
+                hz = link.compass_sample_count / max(0.1, now_m - t0)
+                age_ms = round((time.time() - compass.timestamp) * 1000) if compass else None
+                print(
+                    f"raw=({int(rx)},{int(ry)},{int(rz)}) corr=({cvec[0]:.1f},{cvec[1]:.1f}) "
+                    f"mag={f'{mag_h:.1f}' if mag_h is not None else 'N/A'} "
+                    f"true={f'{state.true_heading:.1f}' if state.true_heading is not None else 'N/A'} "
+                    f"host_tgt={f'{host_target:.1f}' if host_target is not None else 'N/A'} "
+                    f"mcu_last_tgt={mcu_tgt} mcu_last_shw={mcu_shw} "
+                    f"age_ms={age_ms} hz={hz:.1f}",
+                    flush=True,
+                )
+        finally:
+            link.close()
+            if wireless_receiver: wireless_receiver.close()
+            if reader: reader.close()
+        return 0
 
     if args.terminal_diag:
         print("=== SURVIVE-X Standalone Navigation Diagnostic Mode ===")

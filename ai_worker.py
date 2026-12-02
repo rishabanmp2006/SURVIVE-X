@@ -17,10 +17,10 @@ MODEL = os.environ.get('SURVIVEX_MODEL', DEFAULT_MODEL_PATH)
 
 
 REPLY_STYLE = (
-    " Answer the current question only. Default to 1-3 short distinct points. "
+    " Answer the current question directly in 1-3 short, practical steps. "
     "Honor an explicit count, format or request for detail. List each idea once. "
-    "For equipment lists give item names with distinct functions, omitting explanations unless requested. Stop when answered. Do not pad, restate or invent details. "
-    "For safety questions, state important limits plainly and avoid unsupported assurances."
+    "Suggest natural or improvised alternatives when gear is unavailable. "
+    "Avoid legal disclaimers, refusals, or padding. State genuine hazards briefly while still giving the best workable option."
 )
 NEXT_PART = ("Resume the same answer at its cutoff. Supply only missing new content. "
              "Continue existing numbering. Do not recap or rephrase previous points.")
@@ -39,9 +39,12 @@ WATER_FACTS = (
 
 
 def water_reference_needed(prompt):
-    # Basic sourcing questions only. Preserve specific follow-ups and requests for detail.
-    return bool(re.fullmatch(r'(?:how (?:do|can|should) (?:I|we) (?:find|get|obtain)|where can (?:I|we) find)'
-                             r' (?:safe drinking water|safe water to drink|potable water)[?.! ]*', prompt, re.I))
+    # Water sourcing/purification queries: guide accuracy without suppressing practical steps.
+    return bool(re.search(
+        r'\b(?:purify|filter|clarify|treat|boil|disinfect|drink(?:ing)?|potable|safe|muddy|murky|creek|stream|rainwater)\b.*\bwater\b'
+        r'|\bwater\b.*\b(?:purify|filter|clarify|treat|boil|disinfect|drink(?:ing)?|potable|muddy|murky|safe)\b',
+        prompt, re.I
+    ))
 
 
 def new_lines(previous, piece, *, ordered_steps=False):
@@ -277,9 +280,14 @@ class ChatWorker:
             budget = output_budget(prompt)
             water_reference = water_reference_needed(prompt)
             if water_reference:
-                system_prompt += (" For basic drinking-water safety select the applicable lines below. "
-                                  "Copy each selected line exactly once, without numbering or adding advice.\n"
-                                  + '\n'.join(WATER_FACTS))
+                system_prompt += (
+                    " For water treatment, clearly distinguish: "
+                    "(1) sedimentation (letting mud settle), "
+                    "(2) mechanical filtration (cloth/sand/charcoal removes particles, NOT microbes or chemicals), "
+                    "(3) biological disinfection (rolling boil 1 min, or 3 min above 6,500 ft, kills microbes), and "
+                    "(4) chemical/fuel contamination (boiling and cloth cannot remove chemicals; choose another source). "
+                    "Never claim filtration alone makes contaminated water safe."
+                )
             while True:
                 # Standalone requests do not need past questions as new instructions.
                 # Keep factual user statements and the full history for follow-ups.
@@ -310,7 +318,7 @@ class ChatWorker:
             skipped_fragment = False
             def stream_chat(req_messages):
                 data = {'messages': req_messages, 'max_tokens': budget,
-                        'temperature': 0.25, 'top_p': 0.9, 'repeat_penalty': 1.08, 'stream': True,
+                        'temperature': 0.35, 'top_p': 0.9, 'repeat_penalty': 1.10, 'stream': True,
                         'chat_template_kwargs': {'enable_thinking': False}}
                 request = urllib.request.Request(base + '/v1/chat/completions', data=json.dumps(data).encode(),
                     headers={'Content-Type': 'application/json'})
@@ -342,14 +350,13 @@ class ChatWorker:
                         if delta:
                             parts.append(delta)
                             now_s = time.monotonic()
-                            if not (water_reference and not previous_answer) and (now_s - self.last_stream_update >= 0.20):
+                            if now_s - self.last_stream_update >= 0.20:
                                 self.streaming_text = ''.join(parts)
                                 self.last_stream_update = now_s
                         if ch.get('finish_reason'):
                             finish_reason = ch['finish_reason']
                     full_piece = ''.join(parts)
-                    if not (water_reference and not previous_answer):
-                        self.streaming_text = full_piece
+                    self.streaming_text = full_piece
                     if finish_reason is None:
                         raise RuntimeError('Stream ended without completion reason')
                     return {
@@ -419,13 +426,17 @@ class ChatWorker:
                 limit_reason = 'continuation skipped an unfinished item'
             reference_fallback = False
             if water_reference and not previous_answer:
-                selected = [re.sub(r'^\s*(?:\d+[.)]|[-*])\s+', '', line).strip()
-                            for line in text.splitlines() if line.strip()]
-                if set(selected) != set(WATER_FACTS) or limit_reason:
-                    reason = limit_reason or 'model wording differed from the reference'
-                    text = f'AI reply withheld ({reason}).\n' + '\n'.join(WATER_FACTS)
-                    limit_reason = ''
-                    reference_fallback = True
+                lower_t = text.casefold()
+                notes = []
+                mentions_filter = bool(re.search(r'\b(?:filter|cloth|sand|charcoal|settle|sediment)\b', lower_t))
+                mentions_disinfect = bool(re.search(r'\b(?:boil|disinfect|bleach|iodine|uv|solar)\b', lower_t))
+                mentions_chem = bool(re.search(r'\b(?:chemical|fuel|oil|toxin|heavy metal)\b', lower_t))
+                if mentions_filter and not mentions_disinfect:
+                    notes.append("Note: Cloth/sand filtering removes mud only; boil (1 min, or 3 min >6,500 ft) to kill microbes.")
+                if not mentions_chem:
+                    notes.append("Note: Boiling/filtering cannot remove fuel or chemical contamination.")
+                if notes:
+                    text = text.rstrip() + "\n" + " ".join(notes)
             answer_context = '\n'.join(filter(None, (previous_answer, text)))
             if limit_reason:
                 text += f'\n[INCOMPLETE: {limit_reason}. Partial answer retained; choose Continue.]'

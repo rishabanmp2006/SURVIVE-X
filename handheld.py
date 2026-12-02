@@ -272,6 +272,8 @@ class Handheld:
         # Display-only one-degree hysteresis. Large turns take effect on this frame.
         source = state.gps.sensor_mode
         raw = state.true_heading
+        if raw is None and state.compass and state.compass.validate()[0]:
+            raw = state.compass.magnetic_heading_deg
         stamp = state.compass.timestamp if raw is not None else None
         gap = self.heading_stamp is not None and stamp is not None and not 0 <= stamp - self.heading_stamp <= 5
         if raw is None or source != self.heading_source or self.display_heading is None or gap:
@@ -287,7 +289,7 @@ class Handheld:
         if state.true_heading is not None:
             return self.update_heading(state), True, bool(state.compass and state.compass.is_calibrated)
         if state.compass and state.compass.validate()[0]:
-            return state.compass.magnetic_heading_deg, False, state.compass.is_calibrated
+            return self.update_heading(state), False, state.compass.is_calibrated
         return None, False, False
 
     def context(self):
@@ -1122,17 +1124,19 @@ class Handheld:
                     t_col = CYAN if (deg % 90 == 0) else TEXT_MUTED if is_major else EDGE
                     display.draw_line(x1, y1, x2, y2, t_col)
 
-                # Cardinal markings
-                display.draw_text(cx - 3, cy - radius + 8, 'N', size='med', color=RED)
-                display.draw_text(cx - 3, cy + radius - 18, 'S', size='med', color=MUTED)
-                display.draw_text(cx + radius - 15, cy - 6, 'E', size='med', color=MUTED)
-                display.draw_text(cx - radius + 7, cy - 6, 'W', size='med', color=MUTED)
-
-                # Two-tone needle pointer
+                # Cardinal markings rotated with North-pointing reference frame (when heading is known)
                 raw_h, h_is_true, h_is_cal = self.display_compass_heading(state)
                 card = cardinal_direction(raw_h)
+                needle_deg = (0.0 - raw_h + 360.0) % 360.0 if raw_h is not None else 0.0
+                for lbl, base_deg, lbl_col in (('N', 0.0, RED), ('E', 90.0, MUTED), ('S', 180.0, MUTED), ('W', 270.0, MUTED)):
+                    c_rad = math.radians((base_deg + needle_deg) % 360.0)
+                    lx = round(cx + (radius - 13) * math.sin(c_rad)) - 3
+                    ly = round(cy - (radius - 13) * math.cos(c_rad)) - 4
+                    display.draw_text(lx, ly, lbl, size='med', color=lbl_col)
+
+                # Two-tone north-pointing needle (relative_bearing = (0 - heading + 360) % 360)
                 if raw_h is not None:
-                    rad = math.radians(raw_h)
+                    rad = math.radians(needle_deg)
                     nx = int(cx + (radius - 14) * math.sin(rad))
                     ny = int(cy - (radius - 14) * math.cos(rad))
                     display.draw_line(cx, cy, nx, ny, EMBER)

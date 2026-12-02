@@ -1056,13 +1056,14 @@ String onMagTelemetry() {
     k_mutex_unlock(&telemetryMutex);
   }
 
-  char buf[256];
+  char buf[288];
   snprintf(buf, sizeof(buf),
-           "{\"id\":%u,\"phase\":%u,\"err\":%lu,\"drdy\":%lu,\"ovl\":%lu,\"valid\":%lu,\"emit\":%lu,\"rec\":%lu,\"age\":%lu,\"render_max_ms\":%lu,\"mag_gap_max_ms\":%lu,\"lease_exp\":%lu,\"dial_frames\":%lu,\"disappear\":%u}",
+           "{\"id\":%u,\"phase\":%u,\"err\":%lu,\"drdy\":%lu,\"ovl\":%lu,\"valid\":%lu,\"emit\":%lu,\"rec\":%lu,\"age\":%lu,\"render_max_ms\":%lu,\"mag_gap_max_ms\":%lu,\"lease_exp\":%lu,\"dial_frames\":%lu,\"disappear\":%u,\"target_deg\":%.1f,\"shown_deg\":%.1f}",
            chipId, phase, (unsigned long)err, (unsigned long)drdy,
            (unsigned long)ovl, (unsigned long)valid, (unsigned long)emit,
            (unsigned long)rec, (unsigned long)age, (unsigned long)maxRenderMs, (unsigned long)maxMagGapMs,
-           (unsigned long)leaseExpirationCount, (unsigned long)dialFramesRendered, (unsigned)lastArrowDisappearReason);
+           (unsigned long)leaseExpirationCount, (unsigned long)dialFramesRendered, (unsigned)lastArrowDisappearReason,
+           (double)targetAngle, (double)shownAngle);
   return String(buf);
 }
 

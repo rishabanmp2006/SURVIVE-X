@@ -609,6 +609,7 @@ class SURVIVEXApp:
         self.ghost = ghost
         self.last_fix = None
         self.maps_sample = None
+        self._last_compass_sample = None
         self.heading_step = 15
         self.ai_record_session = None
         self.current_screen = Screen.HOME
@@ -1098,13 +1099,20 @@ class SURVIVEXApp:
             self.refresh_places_results(self.navigation_state())
             state_changed = state_changed or previous_generation != self.search_generation
 
-        if self.handheld and (self.current_screen == Screen.NAVIGATION or self.sensor_mode in (nav.SensorMode.LIVE_GNSS, nav.SensorMode.PHONE)):
+        if self.handheld and (self.current_screen in (Screen.NAVIGATION, Screen.HOME, Screen.STATUS) or self.sensor_mode in (nav.SensorMode.LIVE_GNSS, nav.SensorMode.PHONE)):
             state = self.navigation_state()
             gps = state.gps
             displayed_heading = self.handheld.update_heading(state)
+            mag_heading = round(state.compass.magnetic_heading_deg, 1) if (state.compass and state.compass.validate()[0]) else None
+            cal_obj = getattr(self, 'compass_calibrator', None)
+            cal_count = getattr(cal_obj, 'sample_count', 0) if cal_obj else 0
+            compass_sample = (displayed_heading, mag_heading, state.compass.is_calibrated if state.compass else None, cal_count)
             preview = self.live_sensors.experimental_heading() if gps.sensor_mode == nav.SensorMode.PHONE else None
             sample = (preview, state.position_status, gps.lat, gps.lon, gps.accuracy_m, displayed_heading, gps.fix_quality)
             state_changed |= self.current_screen == Screen.NAVIGATION and self.maps_sample != sample
+            if self.current_screen == Screen.HOME or (self.current_screen == Screen.STATUS and self.handheld.page in (1, 3, 4)):
+                state_changed |= self._last_compass_sample != compass_sample
+            self._last_compass_sample = compass_sample
             self.maps_sample = sample
             if state.has_position and self.sensor_mode in (nav.SensorMode.LIVE_GNSS, nav.SensorMode.PHONE):
                 self.last_fix = gps.lat, gps.lon
