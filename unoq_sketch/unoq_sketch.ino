@@ -90,6 +90,23 @@ uint32_t eventSeq = 0;
 bool guiActive = false;
 bool touchEnabled=false;
 bool controlsEnabled = false; // Suppresses floating pin noise until explicitly configured
+bool joystickEnabled = false;
+bool encoderEnabled = false;
+
+// Boot Screen & Structured Handshake State (Stage 6.3.1)
+bool bootScreenActive = true;
+bool firstFrameDrawn = false;
+bool bootDirty = false;
+uint32_t bootStartMs = 0;
+uint32_t lastBootAnimMs = 0;
+int bootAnimPos = 0;
+int bootAnimDir = 1;
+char bootHostStage[24] = "LINUX RUNTIME";
+char bootHostDetail[36] = "Awaiting host...";
+bool bootHostReady = false;
+uint8_t lastBootQmcPhase = 255;
+bool lastBootHostSession = false;
+bool lastBootDelayed = false;
 
 // Frame Integrity & Validation State (Profile 3 CRC-32 & Chunk Accounting)
 enum FrameState {
@@ -608,6 +625,8 @@ void processProtocolRecord(const char *buf) {
     }
     touchEnabled = doc["body"]["touch"] | false;
     controlsEnabled = doc["body"]["controls"] | false;
+    joystickEnabled = doc["body"]["joy_enabled"].is<bool>() ? doc["body"]["joy_enabled"].as<bool>() : controlsEnabled;
+    encoderEnabled = doc["body"]["enc_enabled"].is<bool>() ? doc["body"]["enc_enabled"].as<bool>() : controlsEnabled;
     if (doc["body"].containsKey("touch_cal")) {
       JsonArrayConst cal = doc["body"]["touch_cal"];
       if (cal.size() == 6) {
@@ -776,6 +795,8 @@ void processProtocolRecord(const char *buf) {
     }
     acknowledgedFrameId = activeFrameId;
     frameState = FRAME_IDLE;
+    firstFrameDrawn = true;
+    bootScreenActive = false;
     Bridge.notify("sx_event", "ack", String(activeSession), acknowledgedFrameId, "", ++eventSeq);
     return;
   }
@@ -785,30 +806,32 @@ void processProtocolRecord(const char *buf) {
 // Joystick & Rotary Encoder Sampling Loop
 // ---------------------------------------------------------------------------
 void pollInputs() {
-  if (!joyDiagActive && (!guiActive || !controlsEnabled)) return; // Prevent unconnected floating analog pins from flooding bridge
+  if (!joyDiagActive && (!guiActive || (!joystickEnabled && !encoderEnabled))) return;
   uint32_t now = millis();
 
-  // 1. Rotary Encoder Quadrature Decoding (Sampled every loop)
-  uint8_t clk = digitalRead(ENC_CLK_PIN);
-  if (clk != lastClkState) {
-    if (clk == LOW) { // Falling edge on CLK
-      uint8_t dt = digitalRead(ENC_DT_PIN);
-      // Debounce & rate limiting: enforce >= 20ms between distinct detents
-      if (now - lastEncoderEvent >= 20) {
-        if (guiActive && controlsEnabled) {
-          if (dt != clk) {
-            Bridge.notify("sx_event", "action", String(activeSession), acknowledgedFrameId, "DOWN", ++eventSeq);
-          } else {
-            Bridge.notify("sx_event", "action", String(activeSession), acknowledgedFrameId, "UP", ++eventSeq);
+  // 1. Rotary Encoder Quadrature Decoding (only when encoderEnabled)
+  if (encoderEnabled) {
+    uint8_t clk = digitalRead(ENC_CLK_PIN);
+    if (clk != lastClkState) {
+      if (clk == LOW) {
+        uint8_t dt = digitalRead(ENC_DT_PIN);
+        // Debounce & rate limiting: enforce >= 25ms between distinct detents
+        if (now - lastEncoderEvent >= 25) {
+          if (guiActive) {
+            if (dt != clk) {
+              Bridge.notify("sx_event", "action", String(activeSession), acknowledgedFrameId, "DOWN", ++eventSeq);
+            } else {
+              Bridge.notify("sx_event", "action", String(activeSession), acknowledgedFrameId, "UP", ++eventSeq);
+            }
           }
+          lastEncoderEvent = now;
         }
-        lastEncoderEvent = now;
       }
+      lastClkState = clk;
     }
-    lastClkState = clk;
   }
 
-  // 2. 50 Hz Joystick & Push Button Sampling
+  // 2. 50 Hz Joystick & Push Button Sampling with Debounce & Spike Rejection
   if (now - lastJoySample < 20) return;
   lastJoySample = now;
 
@@ -816,6 +839,16 @@ void pollInputs() {
   int rawY = analogRead(JOY_Y_PIN);
   int sel = digitalRead(JOY_SEL_PIN);
   int back = digitalRead(ENC_SW_PIN);
+
+  static int prevRawX = 2048, prevRawY = 2048;
+  static uint32_t selLowSince = 0, backLowSince = 0;
+  static bool selFired = false, backFired = false;
+  static const char *pendingDir = nullptr;
+  static uint8_t dirConfirmCount = 0;
+
+  bool adcJump = (abs(rawX - prevRawX) > 1400 || abs(rawY - prevRawY) > 1400);
+  prevRawX = rawX;
+  prevRawY = rawY;
 
   joyLastX = rawX;
   joyLastY = rawY;
@@ -825,18 +858,45 @@ void pollInputs() {
   if (rawY > joyMaxY) joyMaxY = rawY;
   ++joySamples;
 
-  int dx = joySwapAxes ? (rawY - joyCenterY) : (rawX - joyCenterX);
-  int dy = joySwapAxes ? (rawX - joyCenterX) : (rawY - joyCenterY);
-  if (joyInvertX) dx = -dx;
-  if (joyInvertY) dy = -dy;
+  if (!guiActive || (!joystickEnabled && !encoderEnabled)) return;
 
   const char *action = nullptr;
 
-  if (sel == LOW && lastSelState == HIGH) {
-    action = "SELECT"; // Joystick Click -> Select
-  } else if (back == LOW && lastBackState == HIGH) {
-    action = "BACK";   // Encoder Push -> Back/Cancel
-  } else {
+  // Debounced Joystick Select (D4, >= 30ms stable LOW)
+  if (joystickEnabled) {
+    if (sel == LOW) {
+      if (selLowSince == 0) selLowSince = now;
+      else if (!selFired && (now - selLowSince >= 30)) {
+        action = "SELECT";
+        selFired = true;
+      }
+    } else {
+      selLowSince = 0;
+      selFired = false;
+    }
+  }
+
+  // Debounced Encoder Back Switch (D2, >= 30ms stable LOW)
+  if (!action && encoderEnabled) {
+    if (back == LOW) {
+      if (backLowSince == 0) backLowSince = now;
+      else if (!backFired && (now - backLowSince >= 30)) {
+        action = "BACK";
+        backFired = true;
+      }
+    } else {
+      backLowSince = 0;
+      backFired = false;
+    }
+  }
+
+  // Analog Joystick Directional Decoding (only when joystickEnabled and no EMI rail jump)
+  if (!action && joystickEnabled && !adcJump) {
+    int dx = joySwapAxes ? (rawY - joyCenterY) : (rawX - joyCenterX);
+    int dy = joySwapAxes ? (rawX - joyCenterX) : (rawY - joyCenterY);
+    if (joyInvertX) dx = -dx;
+    if (joyInvertY) dy = -dy;
+
     const char *dir = nullptr;
     if (abs(dx) >= abs(dy)) {
       if (dx < -joyTrigger) dir = "LEFT";
@@ -847,20 +907,29 @@ void pollInputs() {
     }
 
     if (dir == nullptr) {
-      // Re-arm only inside hysteresis deadzone
+      dirConfirmCount = 0;
+      pendingDir = nullptr;
       if (abs(dx) <= joyDeadzone && abs(dy) <= joyDeadzone) {
         joyArmed = true;
         joyHeldDir = nullptr;
       }
-    } else if (joyArmed) {
-      action = dir;
-      joyArmed = false;
-      joyHeldDir = dir;
-      joyHoldStart = now;
-      joyLastRepeat = now;
-    } else if (joyHeldDir == dir && (now - joyHoldStart >= 450) && (now - joyLastRepeat >= 220)) {
-      action = dir;
-      joyLastRepeat = now;
+    } else {
+      if (dir == pendingDir) {
+        if (dirConfirmCount < 10) ++dirConfirmCount;
+      } else {
+        pendingDir = dir;
+        dirConfirmCount = 1;
+      }
+      if (joyArmed && dirConfirmCount >= 2) {
+        action = dir;
+        joyArmed = false;
+        joyHeldDir = dir;
+        joyHoldStart = now;
+        joyLastRepeat = now;
+      } else if (joyHeldDir == dir && (now - joyHoldStart >= 450) && (now - joyLastRepeat >= 220)) {
+        action = dir;
+        joyLastRepeat = now;
+      }
     }
   }
 
@@ -869,7 +938,7 @@ void pollInputs() {
 
   if (action) {
     ++joyEventsEmitted;
-    if (guiActive && controlsEnabled) {
+    if (guiActive) {
       Bridge.notify("sx_event", "action", String(activeSession), acknowledgedFrameId, String(action), ++eventSeq);
     }
   }
@@ -1121,6 +1190,27 @@ String onJoyConfig(int cx, int cy, int dz, int trig, int invX, int invY, int swa
   return String("OK");
 }
 
+String onControlsConfig(int joyEn, int encEn) {
+  joystickEnabled = (joyEn != 0);
+  encoderEnabled = (encEn != 0);
+  controlsEnabled = joystickEnabled || encoderEnabled;
+  return String("OK");
+}
+
+String onBootStatus(String stage, String detail, bool ready) {
+  if (k_mutex_lock(&telemetryMutex, K_MSEC(20)) != 0) {
+    return String("ERR:LOCK");
+  }
+  strncpy(bootHostStage, stage.c_str(), sizeof(bootHostStage) - 1);
+  bootHostStage[sizeof(bootHostStage) - 1] = '\0';
+  strncpy(bootHostDetail, detail.c_str(), sizeof(bootHostDetail) - 1);
+  bootHostDetail[sizeof(bootHostDetail) - 1] = '\0';
+  bootHostReady = ready;
+  bootDirty = true;
+  k_mutex_unlock(&telemetryMutex);
+  return String("OK");
+}
+
 // ---------------------------------------------------------------------------
 // Setup & Main Loop
 // ---------------------------------------------------------------------------
@@ -1285,6 +1375,129 @@ void pollTouch() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Premium Standalone MCU Boot Screen (Stage 6.3.1)
+// ---------------------------------------------------------------------------
+constexpr uint16_t SX_BG      = 0x1083;
+constexpr uint16_t SX_SURFACE = 0x18C4;
+constexpr uint16_t SX_PANEL   = 0x1905;
+constexpr uint16_t SX_EDGE    = 0x39E7;
+constexpr uint16_t SX_CYAN    = 0x06FF;
+constexpr uint16_t SX_EMBER   = 0xFBA7;
+constexpr uint16_t SX_GREEN   = 0x2EE7;
+constexpr uint16_t SX_AMBER   = 0xFDF0;
+constexpr uint16_t SX_WHITE   = 0xF7BE;
+constexpr uint16_t SX_MUTED   = 0xB595;
+
+void drawBootRow(int idx, const char *label, const char *statusTxt, uint16_t badgeCol) {
+  int ry = 60 + idx * 30;
+  tft.fillRect(14, ry, 292, 26, SX_PANEL);
+  tft.drawRect(14, ry, 292, 26, SX_EDGE);
+  tft.setCursor(22, ry + 9);
+  tft.setTextSize(1);
+  tft.setTextColor(SX_WHITE);
+  tft.print(label);
+  tft.fillRect(168, ry + 4, 132, 18, SX_SURFACE);
+  tft.drawRect(168, ry + 4, 132, 18, badgeCol);
+  tft.setCursor(174, ry + 9);
+  tft.setTextColor(badgeCol);
+  tft.print(statusTxt);
+}
+
+void drawBootScreen() {
+  tft.fillScreen(SX_BG);
+  tft.fillRect(4, 4, 312, 232, SX_SURFACE);
+  tft.drawRect(4, 4, 312, 232, SX_CYAN);
+  // Tactical corner accents
+  tft.drawFastHLine(4, 5, 18, SX_EMBER);
+  tft.drawFastHLine(298, 5, 18, SX_EMBER);
+  // Compass emblem
+  tft.drawCircle(28, 30, 12, SX_CYAN);
+  tft.fillTriangle(28, 20, 24, 30, 32, 30, SX_EMBER);
+  tft.fillTriangle(28, 40, 24, 30, 32, 30, SX_MUTED);
+  // Title
+  tft.setCursor(48, 16);
+  tft.setTextSize(2);
+  tft.setTextColor(SX_WHITE);
+  tft.print("SURVIVE-X");
+  tft.setCursor(48, 36);
+  tft.setTextSize(1);
+  tft.setTextColor(SX_CYAN);
+  tft.print("OFFLINE TACTICAL HANDHELD");
+  tft.drawFastHLine(12, 52, 296, SX_EDGE);
+
+#if TOUCH_USE_SOFT_SPI
+  drawBootRow(0, "DISPLAY & TOUCH", "OK (SOFT SPI)", SX_GREEN);
+#else
+  drawBootRow(0, "DISPLAY & TOUCH", "OK (HARD SPI)", SX_GREEN);
+#endif
+  drawBootRow(1, "COMPASS QMC5883P", "PROBING...", SX_AMBER);
+  drawBootRow(2, "ROUTER BRIDGE", "AWAITING LINK", SX_CYAN);
+  drawBootRow(3, "LINUX RUNTIME", "BOOTING...", SX_CYAN);
+
+  // Loading track
+  tft.drawRect(14, 188, 292, 12, SX_EDGE);
+  tft.fillRect(15, 189, 290, 10, SX_BG);
+  tft.setCursor(14, 210);
+  tft.setTextSize(1);
+  tft.setTextColor(SX_MUTED);
+  tft.print("Initializing hardware & Linux link...");
+}
+
+void animateBootScreen() {
+  if (!bootScreenActive || firstFrameDrawn) return;
+  uint32_t now = millis();
+  bool delayed = (!hostSession && (now - bootStartMs > 20000));
+
+  if ((uint8_t)qmcPhase != lastBootQmcPhase) {
+    lastBootQmcPhase = (uint8_t)qmcPhase;
+    if (qmcPhase == Sampling) drawBootRow(1, "COMPASS QMC5883P", "13Hz LIVE", SX_GREEN);
+    else if (qmcPhase == Probe) drawBootRow(1, "COMPASS QMC5883P", "PROBING...", SX_AMBER);
+    else drawBootRow(1, "COMPASS QMC5883P", "CONFIGURING", SX_CYAN);
+  }
+
+  if (hostSession != lastBootHostSession || delayed != lastBootDelayed) {
+    lastBootHostSession = hostSession;
+    lastBootDelayed = delayed;
+    if (hostSession) {
+      drawBootRow(2, "ROUTER BRIDGE", "CONNECTED", SX_GREEN);
+    } else if (delayed) {
+      drawBootRow(2, "ROUTER BRIDGE", "DELAYED-RETRY", SX_AMBER);
+      tft.fillRect(14, 208, 292, 16, SX_SURFACE);
+      tft.setCursor(14, 210);
+      tft.setTextSize(1);
+      tft.setTextColor(SX_AMBER);
+      tft.print("Host link delayed - retrying safely...");
+    }
+  }
+
+  if (bootDirty && k_mutex_lock(&telemetryMutex, K_MSEC(5)) == 0) {
+    char stg[24], dtl[36];
+    bool rdy = bootHostReady;
+    strncpy(stg, bootHostStage, sizeof(stg));
+    strncpy(dtl, bootHostDetail, sizeof(dtl));
+    bootDirty = false;
+    k_mutex_unlock(&telemetryMutex);
+    drawBootRow(3, stg, dtl, rdy ? SX_GREEN : SX_CYAN);
+  }
+
+  if (now - lastBootAnimMs >= 80) {
+    lastBootAnimMs = now;
+    tft.fillRect(15, 189, 290, 10, SX_BG);
+    int barW = 48;
+    tft.fillRect(15 + bootAnimPos, 190, barW, 8, delayed ? SX_AMBER : (hostSession ? SX_GREEN : SX_CYAN));
+    tft.fillRect(15 + bootAnimPos + barW - 8, 190, 8, 8, SX_EMBER);
+    bootAnimPos += bootAnimDir * 10;
+    if (bootAnimPos >= 290 - barW) {
+      bootAnimPos = 290 - barW;
+      bootAnimDir = -1;
+    } else if (bootAnimPos <= 0) {
+      bootAnimPos = 0;
+      bootAnimDir = 1;
+    }
+  }
+}
+
 void setup() {
   // Pin Modes
   pinMode(JOY_SEL_PIN, INPUT_PULLUP);
@@ -1320,15 +1533,8 @@ void setup() {
   SPI.begin();
   tft.begin();
   tft.setRotation(1); // 320x240 landscape
-  tft.fillScreen(0x10A2); // Charcoal background #101820
-  tft.setCursor(8, 8);
-  tft.setTextSize(2);
-  tft.setTextColor(0x2CF2); // Teal
-  tft.println("SURVIVE-X");
-  tft.setTextSize(1);
-  tft.setTextColor(0xF79E); // Ivory
-  tft.println("STM32 Companion Booted");
-  tft.println("Awaiting Host Link...");
+  bootStartMs = millis();
+  drawBootScreen();
 
   // Initialize I2C for Magnetometer (100kHz standard mode)
   Wire.begin();
@@ -1350,6 +1556,8 @@ void setup() {
   Bridge.provide_safe("sx_mag_telemetry", onMagTelemetry);
   Bridge.provide_safe("sx_joy_diag", onJoyDiag);
   Bridge.provide_safe("sx_joy_config", onJoyConfig);
+  Bridge.provide_safe("sx_controls_config", onControlsConfig);
+  Bridge.provide_safe("sx_boot_status", onBootStatus);
 
   // Notify Linux Host that MCU has booted
   Bridge.notify("sx_event", "boot", "", 0, "", 1);
@@ -1384,5 +1592,6 @@ void loop() {
   pollInputs();
   pollTouch();
   animateDial();
+  animateBootScreen();
   pollMagnetometer();
 }

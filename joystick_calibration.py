@@ -21,6 +21,8 @@ class JoystickProfile:
     invert_y: bool = False
     swap_axes: bool = False
     resolution_bits: int = 12
+    joystick_enabled: bool = True
+    encoder_enabled: bool = True
 
 
 class JoystickCalibrator:
@@ -194,6 +196,8 @@ class JoystickCalibrator:
                 invert_x=bool(data.get("invert_x", False)),
                 invert_y=bool(data.get("invert_y", False)),
                 swap_axes=bool(data.get("swap_axes", False)),
+                joystick_enabled=bool(data.get("joystick_enabled", True)),
+                encoder_enabled=bool(data.get("encoder_enabled", True)),
             )
             return True
         except (OSError, ValueError, TypeError, KeyError):

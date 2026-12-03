@@ -45,6 +45,8 @@ def main():
     parser.add_argument('--touch-calibration', type=Path, help='Operator calibrated XPT2046 profile')
     parser.add_argument('--compass-calibration', type=Path, help='Explicit QMC5883P calibration JSON')
     parser.add_argument('--joy-calibration', type=Path, help='Explicit analog joystick calibration JSON')
+    parser.add_argument('--no-joystick', action='store_true', help='Disable analog joystick input on MCU/host')
+    parser.add_argument('--no-encoder', action='store_true', help='Disable rotary encoder input on MCU/host')
     parser.add_argument('--joy-diag', action='store_true', help='Run standalone analog joystick ADC diagnostic and exit')
     parser.add_argument('--waypoints')
     parser.add_argument('--declination',type=float,help='verified local east-positive magnetic declination in degrees')
@@ -298,18 +300,51 @@ def main():
     points = json.loads(args.touch_calibration.read_text()) if args.touch_calibration else None
     joy_file = args.joy_calibration or (Path(args.waypoints).parent / 'joy_cal.json')
     joy_cal = JoystickCalibrator(joy_file)
+    if args.no_joystick:
+        joy_cal.profile.joystick_enabled = False
+    if args.no_encoder:
+        joy_cal.profile.encoder_enabled = False
     ui.joy_calibrator = joy_cal
     ui.compass_calibrator = calibration
     ui._joy_dirty = False
+    ui._controls_dirty = False
     from runtime_profiler import RuntimeProfiler
     profiler = RuntimeProfiler() if args.ui_metrics else None
-    link=BridgeLink(calibrator=calibration, touch_points=points, ui_metrics=args.ui_metrics)
+    link=BridgeLink(
+        calibrator=calibration,
+        touch_points=points,
+        ui_metrics=args.ui_metrics,
+        joystick_enabled=joy_cal.profile.joystick_enabled,
+        encoder_enabled=joy_cal.profile.encoder_enabled,
+    )
     joy_pushed = False
+    boot_pushed = False
+    ai_tag = "AI:OFF" if args.navigation_only else "AI:ON-DEMAND"
+    db_tag = "DB:OK" if Path(args.database).is_file() else "DB:ERR"
+    boot_detail = f"{db_tag} {ai_tag}"
     try:
         next_metrics = 0
         last_error = None
         while running and ui.running:
             link.update(ui,ui.tick())
+            if link.connected and not boot_pushed and not link.sending:
+                try:
+                    link.work.put_nowait(('boot_status', 'LINUX RUNTIME', boot_detail, True))
+                    link.sending = True
+                    boot_pushed = True
+                except Exception:
+                    pass
+            if getattr(ui, '_controls_dirty', False) or not link.controls_config_ok:
+                link.joystick_enabled = bool(joy_cal.profile.joystick_enabled)
+                link.encoder_enabled = bool(joy_cal.profile.encoder_enabled)
+                if link.connected and not link.sending:
+                    try:
+                        link.controls_config_ok = False
+                        link.work.put_nowait(('controls_config', link.joystick_enabled, link.encoder_enabled))
+                        link.sending = True
+                        ui._controls_dirty = False
+                    except Exception:
+                        pass
             if getattr(ui, '_joy_dirty', False):
                 joy_pushed = False
                 link.joy_config_ok = False
@@ -329,6 +364,7 @@ def main():
                 elif last_error:
                     print('Bridge: connected',file=sys.stderr,flush=True)
                     joy_pushed = False
+                    boot_pushed = False
                 last_error = link.error
             active_loop = link.dirty or ui.ai.status in ('LOADING', 'GENERATING')
             time.sleep(0.005 if active_loop else 0.01)

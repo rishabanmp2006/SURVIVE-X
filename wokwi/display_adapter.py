@@ -263,10 +263,14 @@ class IncrementalEncoder(ProtocolEncoder):
         self.pending = None
         self.acknowledged = 0
 
-    def hello(self, now=0, controls=False):
+    def hello(self, now=0, controls=False, joy_enabled=None, enc_enabled=None):
         body = {'width':320, 'height':240, 'color':'RGB565',
             'font':'gfx-classic-6x8-ascii', 'max_payload':160, 'watchdog_ms':1000,
             'profile':3, 'controls':bool(controls), 'touch':getattr(self,'touch_enabled',False)}
+        if joy_enabled is not None:
+            body['joy_enabled'] = bool(joy_enabled)
+        if enc_enabled is not None:
+            body['enc_enabled'] = bool(enc_enabled)
         if getattr(self, 'touch_affine', None):
             body['touch_cal'] = self.touch_affine
         return self.packet('hello', body, now)

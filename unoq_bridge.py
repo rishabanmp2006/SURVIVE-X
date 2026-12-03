@@ -18,8 +18,10 @@ MAX_TRANSACTION_RECORDS = 130
 
 
 class BridgeLink:
-    def __init__(self, bridge_factory=None, clock=time.monotonic, calibrator=None, sensor_only=False, touch_points=None, ui_metrics=False):
+    def __init__(self, bridge_factory=None, clock=time.monotonic, calibrator=None, sensor_only=False, touch_points=None, ui_metrics=False, joystick_enabled=True, encoder_enabled=True):
         self.ui_metrics = ui_metrics
+        self.joystick_enabled = bool(joystick_enabled)
+        self.encoder_enabled = bool(encoder_enabled)
         self.touch_points = touch_points
         if touch_points is not None:
             from touch_calibration import transform
@@ -43,6 +45,7 @@ class BridgeLink:
         self.latest_telemetry = None
         self.joy_config = None
         self.joy_config_ok = False
+        self.controls_config_ok = True
         self._layout_display = None
         self.bridge_factory = bridge_factory or self._official_bridge
         if calibrator is None:
@@ -106,6 +109,8 @@ class BridgeLink:
                     self.coalesced_compass += 1
                 self.latest_compass = session, seq, frame_id, axes, self.clock()
             return True
+        if kind == 'action' and not self.joystick_enabled and not self.encoder_enabled:
+            return False
         try:
             self.events.put_nowait(('event', kind, session, frame_id, action, seq, self.clock()))
             return True
@@ -200,6 +205,23 @@ class BridgeLink:
                                 joy_ok = False
                             self.events.put(('joy_config_ack', joy_ok))
                             self.events.put(('sent',))
+                        elif isinstance(records, tuple) and records and records[0] == 'controls_config':
+                            _, joy_en, enc_en = records
+                            ctrl_ok = False
+                            try:
+                                res = bridge.call('sx_controls_config', int(bool(joy_en)), int(bool(enc_en)), timeout=0.5)
+                                ctrl_ok = (res is True or (isinstance(res, str) and res.startswith('OK')))
+                            except Exception:
+                                ctrl_ok = False
+                            self.events.put(('controls_config_ack', ctrl_ok))
+                            self.events.put(('sent',))
+                        elif isinstance(records, tuple) and records and records[0] == 'boot_status':
+                            _, stage, detail, ready = records
+                            try:
+                                bridge.call('sx_boot_status', str(stage)[:23], str(detail)[:35], bool(ready), timeout=0.5)
+                            except Exception:
+                                pass
+                            self.events.put(('sent',))
                         elif isinstance(records, tuple) and records and records[0] == 'sensor_heartbeat':
                             _, session, tick = records
                             heartbeat_ok = False
@@ -262,7 +284,12 @@ class BridgeLink:
         if self.sensor_only:
             self._send(('sensor_heartbeat', self.encoder.session, int(self.clock() * 1000) & 0xffffffff))
         else:
-            self._send([self.encoder.hello(int(self.clock() * 1000) & 0xffffffff, controls=True)])
+            self._send([self.encoder.hello(
+                int(self.clock() * 1000) & 0xffffffff,
+                controls=bool(self.joystick_enabled or self.encoder_enabled),
+                joy_enabled=self.joystick_enabled,
+                enc_enabled=self.encoder_enabled,
+            )])
 
     def _send(self, records):
         if self.sending or not records:
@@ -296,6 +323,8 @@ class BridgeLink:
                 self.sending = False
             elif kind == 'joy_config_ack':
                 self.joy_config_ok = bool(event[1])
+            elif kind == 'controls_config_ack':
+                self.controls_config_ok = bool(event[1])
             elif kind == 'failed':
                 self.connected = False
                 self.active = self.sending = False

@@ -1423,18 +1423,20 @@ class Handheld:
 
             # Audio toggle
             sound_lbl = "SOUND: ON" if buzzer.enabled else "SOUND: OFF"
-            button(24, 52, 272, 34, sound_lbl, 'toggle_sound', prominent=buzzer.enabled)
+            button(24, 52, 272, 32, sound_lbl, 'toggle_sound', prominent=buzzer.enabled)
 
-            # Display brightness notice
-            display.draw_rect(24, 94, 272, 34, PANEL, border_color=EDGE)
-            display.draw_text(30, 98, "Display Backlight", size='med', color=TEXT_WHITE)
-            display.draw_text(30, 114, "Hardware 3.3V Fixed (PWM not wired)", size='small', color=MUTED)
+            # Independent Physical Control Toggles (Persistent, Stage 6.3.1)
+            jcal = getattr(ui, 'joy_calibrator', None)
+            joy_on = bool(jcal.profile.joystick_enabled) if jcal else True
+            enc_on = bool(jcal.profile.encoder_enabled) if jcal else True
+            button(24, 90, 132, 32, f"Joy: {'ON' if joy_on else 'OFF'}", 'toggle_joystick', prominent=joy_on)
+            button(164, 90, 132, 32, f"Enc: {'ON' if enc_on else 'OFF'}", 'toggle_encoder', prominent=enc_on)
 
             # Sensor health summary
-            display.draw_rect(24, 134, 272, 34, PANEL, border_color=EDGE)
-            s_text = f"GNSS: {gps.sensor_mode.value} | Compass: {'13Hz' if state.true_heading else 'OFF'}"
-            display.draw_text(30, 138, "Sensor Telemetry", size='med', color=TEXT_WHITE)
-            display.draw_text(30, 154, s_text, size='small', color=CYAN)
+            display.draw_rect(24, 128, 272, 40, PANEL, border_color=EDGE)
+            s_text = f"GNSS: {gps.sensor_mode.value} | Compass: {'13Hz' if state.true_heading else 'STANDBY'}"
+            display.draw_text(30, 133, "Hardware & Controls", size='med', color=TEXT_WHITE)
+            display.draw_text(30, 150, s_text, size='small', color=CYAN)
 
             # Power off / close
             button(24, 178, 130, 36, "Shutdown", "shutdown_confirm")
@@ -1742,6 +1744,35 @@ class Handheld:
         if cmd == 'toggle_sound':
             buzzer.toggle()
             ui.set_notification(f"Sound feedback {'enabled' if buzzer.enabled else 'disabled'}")
+            return
+        if cmd in ('toggle_joystick', 'toggle_encoder'):
+            jcal = getattr(ui, 'joy_calibrator', None)
+            if jcal is None:
+                from joystick_calibration import JoystickCalibrator
+                jcal = JoystickCalibrator(ui.waypoint_mgr.storage_path.parent / 'joy_cal.json')
+                ui.joy_calibrator = jcal
+            elif jcal.cal_file is None:
+                jcal.cal_file = ui.waypoint_mgr.storage_path.parent / 'joy_cal.json'
+            if cmd == 'toggle_joystick':
+                prev = jcal.profile.joystick_enabled
+                jcal.profile.joystick_enabled = not prev
+                state_lbl = 'enabled' if jcal.profile.joystick_enabled else 'disabled'
+                msg = f"Joystick {state_lbl}"
+            else:
+                prev = jcal.profile.encoder_enabled
+                jcal.profile.encoder_enabled = not prev
+                state_lbl = 'enabled' if jcal.profile.encoder_enabled else 'disabled'
+                msg = f"Encoder {state_lbl}"
+            try:
+                jcal.save(jcal.cal_file)
+                ui._controls_dirty = True
+                ui.set_notification(msg)
+            except OSError:
+                if cmd == 'toggle_joystick':
+                    jcal.profile.joystick_enabled = prev
+                else:
+                    jcal.profile.encoder_enabled = prev
+                ui.set_notification('Control setting save failed')
             return
 
         if isinstance(cmd, tuple):
@@ -2051,6 +2082,8 @@ class Handheld:
             try:
                 jcal.save(jcal.cal_file)
                 ui._joy_dirty = True
+                if cmd == 'joy_reset':
+                    ui._controls_dirty = True
                 ui.set_notification('Joystick profile saved')
             except OSError:
                 ui.set_notification('Joystick save failed')
