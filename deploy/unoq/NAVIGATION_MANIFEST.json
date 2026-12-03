@@ -26,7 +26,7 @@
     "places.db": "5e9c5f7baa7237c287a699b14d3a76e0884a19eb8fa6a056d67f56dac6d910e3",
     "places_bengaluru.db": "5bb3f449bcca35aef1950e861aa6e2d854c1518e452e248b1c4bc37417050bca",
     "wokwi/display_adapter.py": "2e94326b1c78bf210168a8e2f7b4002f72b88ec1cc5033171b771f782fdc25cf",
-    "unoq_sketch/unoq_sketch.ino": "73f82b41e0bb520efa15dc98d35f015e9e0801772ef67b8cf02ea27862738508",
+    "unoq_sketch/unoq_sketch.ino": "735c63bf7f942073fc2a1b161f2bc1cd4daa1b07ef2b9ac57ec836056f559e46",
     "deploy/unoq/install.sh": "cbedb404f89c676ab6b2b73b858a49c1c7dc4a2cfe27306aae660c19aa3101d1",
     "deploy/unoq/start.sh": "cc4cd99fa2feeb06a4f373475c9deb1704c16aed95b1a8be9be619d20248561c",
     "deploy/unoq/stop.sh": "dc911a8c9c1566d36814f1d20f11d3dbc116b197c9c744eeab0f65b38872eefa",

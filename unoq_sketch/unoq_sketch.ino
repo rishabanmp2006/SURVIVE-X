@@ -1376,98 +1376,105 @@ void pollTouch() {
 }
 
 // ---------------------------------------------------------------------------
-// Premium Standalone MCU Boot Screen (Stage 6.3.1)
+// Minimalist Premium MCU Boot Screen (Stage 6.3.1 Visual Refinement)
 // ---------------------------------------------------------------------------
-constexpr uint16_t SX_BG      = 0x1083;
-constexpr uint16_t SX_SURFACE = 0x18C4;
-constexpr uint16_t SX_PANEL   = 0x1905;
-constexpr uint16_t SX_EDGE    = 0x39E7;
-constexpr uint16_t SX_CYAN    = 0x06FF;
-constexpr uint16_t SX_EMBER   = 0xFBA7;
-constexpr uint16_t SX_GREEN   = 0x2EE7;
-constexpr uint16_t SX_AMBER   = 0xFDF0;
-constexpr uint16_t SX_WHITE   = 0xF7BE;
-constexpr uint16_t SX_MUTED   = 0xB595;
+constexpr uint16_t SX_BG      = 0x0841; // #080A0C near-black background
+constexpr uint16_t SX_TRACK   = 0x18E4; // #1A1E24 subtle progress track
+constexpr uint16_t SX_ORANGE  = 0xFBC5; // #FF7929 tactical orange accent
+constexpr uint16_t SX_WHITE   = 0xFFFF; // Crisp white wordmark
+constexpr uint16_t SX_TAG     = 0xCE7A; // #C8CDD6 tagline silver-grey
+constexpr uint16_t SX_STATUS  = 0x8CD4; // #8E95A0 status grey
+constexpr uint16_t SX_FOOTER  = 0x5B0D; // #5C636E subtle footer grey
+constexpr uint16_t SX_AMBER   = 0xFDF0; // Genuine delay/error highlight
 
-void drawBootRow(int idx, const char *label, const char *statusTxt, uint16_t badgeCol) {
-  int ry = 60 + idx * 30;
-  tft.fillRect(14, ry, 292, 26, SX_PANEL);
-  tft.drawRect(14, ry, 292, 26, SX_EDGE);
-  tft.setCursor(22, ry + 9);
+void drawThickLine(int x0, int y0, int x1, int y1, uint16_t color) {
+  tft.drawLine(x0, y0, x1, y1, color);
+  tft.drawLine(x0, y0 + 1, x1, y1 + 1, color);
+}
+
+void drawBootMountain() {
+  // Sharp two-peak mountain outline centered at x=160 in upper half (y=24..94)
+  drawThickLine(86, 94, 114, 62, SX_ORANGE);
+  drawThickLine(114, 62, 120, 66, SX_ORANGE);
+  drawThickLine(120, 66, 144, 24, SX_ORANGE);
+  drawThickLine(144, 24, 170, 68, SX_ORANGE);
+  drawThickLine(170, 68, 196, 40, SX_ORANGE);
+  drawThickLine(196, 40, 216, 68, SX_ORANGE);
+  drawThickLine(216, 68, 220, 65, SX_ORANGE);
+  drawThickLine(220, 65, 234, 94, SX_ORANGE);
+  drawThickLine(80, 94, 240, 94, SX_ORANGE);
+
+  // Angular summit ridge & facet details
+  tft.drawLine(144, 24, 139, 46, SX_ORANGE);
+  tft.drawLine(139, 46, 147, 58, SX_ORANGE);
+  tft.drawLine(147, 58, 141, 78, SX_ORANGE);
+  tft.drawLine(196, 40, 192, 58, SX_ORANGE);
+  tft.drawLine(192, 58, 198, 70, SX_ORANGE);
+  tft.drawLine(198, 70, 194, 84, SX_ORANGE);
+  tft.drawLine(170, 68, 161, 84, SX_ORANGE);
+}
+
+void drawBootStatusLine(const char *msg, uint16_t color) {
+  tft.fillRect(20, 182, 280, 14, SX_BG);
+  int len = strlen(msg);
+  int x = max(8, (320 - len * 6) / 2);
+  tft.setCursor(x, 184);
   tft.setTextSize(1);
-  tft.setTextColor(SX_WHITE);
-  tft.print(label);
-  tft.fillRect(168, ry + 4, 132, 18, SX_SURFACE);
-  tft.drawRect(168, ry + 4, 132, 18, badgeCol);
-  tft.setCursor(174, ry + 9);
-  tft.setTextColor(badgeCol);
-  tft.print(statusTxt);
+  tft.setTextColor(color);
+  tft.print(msg);
 }
 
 void drawBootScreen() {
   tft.fillScreen(SX_BG);
-  tft.fillRect(4, 4, 312, 232, SX_SURFACE);
-  tft.drawRect(4, 4, 312, 232, SX_CYAN);
-  // Tactical corner accents
-  tft.drawFastHLine(4, 5, 18, SX_EMBER);
-  tft.drawFastHLine(298, 5, 18, SX_EMBER);
-  // Compass emblem
-  tft.drawCircle(28, 30, 12, SX_CYAN);
-  tft.fillTriangle(28, 20, 24, 30, 32, 30, SX_EMBER);
-  tft.fillTriangle(28, 40, 24, 30, 32, 30, SX_MUTED);
-  // Title
-  tft.setCursor(48, 16);
-  tft.setTextSize(2);
+  drawBootMountain();
+
+  // Bold white SURVIVE-X wordmark with "-X" in #FF7929 (size 3: 9*18 = 162px)
+  tft.setTextSize(3);
+  tft.setCursor(80, 112);
   tft.setTextColor(SX_WHITE);
-  tft.print("SURVIVE-X");
-  tft.setCursor(48, 36);
-  tft.setTextSize(1);
-  tft.setTextColor(SX_CYAN);
-  tft.print("OFFLINE TACTICAL HANDHELD");
-  tft.drawFastHLine(12, 52, 296, SX_EDGE);
+  tft.print("SURVIVE");
+  tft.setCursor(206, 112);
+  tft.setTextColor(SX_ORANGE);
+  tft.print("-X");
 
-#if TOUCH_USE_SOFT_SPI
-  drawBootRow(0, "DISPLAY & TOUCH", "OK (SOFT SPI)", SX_GREEN);
-#else
-  drawBootRow(0, "DISPLAY & TOUCH", "OK (HARD SPI)", SX_GREEN);
-#endif
-  drawBootRow(1, "COMPASS QMC5883P", "PROBING...", SX_AMBER);
-  drawBootRow(2, "ROUTER BRIDGE", "AWAITING LINK", SX_CYAN);
-  drawBootRow(3, "LINUX RUNTIME", "BOOTING...", SX_CYAN);
-
-  // Loading track
-  tft.drawRect(14, 188, 292, 12, SX_EDGE);
-  tft.fillRect(15, 189, 290, 10, SX_BG);
-  tft.setCursor(14, 210);
+  // Tagline: "INTELLIGENCE. ANYWHERE." (23*6 = 138px -> x=91)
   tft.setTextSize(1);
-  tft.setTextColor(SX_MUTED);
-  tft.print("Initializing hardware & Linux link...");
+  tft.setCursor(91, 144);
+  tft.setTextColor(SX_TAG);
+  tft.print("INTELLIGENCE. ANYWHERE.");
+
+  // Thin indeterminate loading bar track (x=80..240, y=168, w=160, h=4)
+  tft.fillRect(80, 168, 160, 4, SX_TRACK);
+
+  // Grey initialization status
+  drawBootStatusLine("INITIALIZING SYSTEM...", SX_STATUS);
+
+  // Subtle footer: "DEVELOPED BY SYMBIOTE" (21*6 = 126px -> x=97)
+  tft.setCursor(97, 222);
+  tft.setTextSize(1);
+  tft.setTextColor(SX_FOOTER);
+  tft.print("DEVELOPED BY SYMBIOTE");
 }
 
 void animateBootScreen() {
   if (!bootScreenActive || firstFrameDrawn) return;
   uint32_t now = millis();
-  bool delayed = (!hostSession && (now - bootStartMs > 20000));
 
+  // Keep internal diagnostics updated without cluttering the normal boot UI
   if ((uint8_t)qmcPhase != lastBootQmcPhase) {
     lastBootQmcPhase = (uint8_t)qmcPhase;
-    if (qmcPhase == Sampling) drawBootRow(1, "COMPASS QMC5883P", "13Hz LIVE", SX_GREEN);
-    else if (qmcPhase == Probe) drawBootRow(1, "COMPASS QMC5883P", "PROBING...", SX_AMBER);
-    else drawBootRow(1, "COMPASS QMC5883P", "CONFIGURING", SX_CYAN);
+  }
+  if (hostSession != lastBootHostSession) {
+    lastBootHostSession = hostSession;
   }
 
-  if (hostSession != lastBootHostSession || delayed != lastBootDelayed) {
-    lastBootHostSession = hostSession;
+  bool delayed = (!hostSession && (now - bootStartMs > 25000));
+  if (delayed != lastBootDelayed) {
     lastBootDelayed = delayed;
-    if (hostSession) {
-      drawBootRow(2, "ROUTER BRIDGE", "CONNECTED", SX_GREEN);
-    } else if (delayed) {
-      drawBootRow(2, "ROUTER BRIDGE", "DELAYED-RETRY", SX_AMBER);
-      tft.fillRect(14, 208, 292, 16, SX_SURFACE);
-      tft.setCursor(14, 210);
-      tft.setTextSize(1);
-      tft.setTextColor(SX_AMBER);
-      tft.print("Host link delayed - retrying safely...");
+    if (delayed) {
+      drawBootStatusLine("HOST LINK DELAYED - RETRYING", SX_AMBER);
+    } else {
+      drawBootStatusLine("INITIALIZING SYSTEM...", SX_STATUS);
     }
   }
 
@@ -1478,18 +1485,23 @@ void animateBootScreen() {
     strncpy(dtl, bootHostDetail, sizeof(dtl));
     bootDirty = false;
     k_mutex_unlock(&telemetryMutex);
-    drawBootRow(3, stg, dtl, rdy ? SX_GREEN : SX_CYAN);
+    // Only display an error message if initialization genuinely fails
+    if (!rdy && (strcmp(stg, "ERROR") == 0 || strstr(dtl, "ERR") != nullptr)) {
+      drawBootStatusLine(dtl, SX_AMBER);
+    }
   }
 
-  if (now - lastBootAnimMs >= 80) {
+  if (now - lastBootAnimMs >= 45) {
     lastBootAnimMs = now;
-    tft.fillRect(15, 189, 290, 10, SX_BG);
-    int barW = 48;
-    tft.fillRect(15 + bootAnimPos, 190, barW, 8, delayed ? SX_AMBER : (hostSession ? SX_GREEN : SX_CYAN));
-    tft.fillRect(15 + bootAnimPos + barW - 8, 190, 8, 8, SX_EMBER);
-    bootAnimPos += bootAnimDir * 10;
-    if (bootAnimPos >= 290 - barW) {
-      bootAnimPos = 290 - barW;
+    constexpr int trackX = 80;
+    constexpr int trackY = 168;
+    constexpr int trackW = 160;
+    constexpr int barW = 44;
+    tft.fillRect(trackX, trackY, trackW, 4, SX_TRACK);
+    tft.fillRect(trackX + bootAnimPos, trackY, barW, 4, SX_ORANGE);
+    bootAnimPos += bootAnimDir * 6;
+    if (bootAnimPos >= trackW - barW) {
+      bootAnimPos = trackW - barW;
       bootAnimDir = -1;
     } else if (bootAnimPos <= 0) {
       bootAnimPos = 0;
