@@ -73,7 +73,12 @@
     {
       "path": "theme.py",
       "type": "python",
-      "description": "Tactical outdoor palette, cards, tiles, badges, and vector icons"
+      "description": "Neon Horizon palette, cards, tiles, badges, and vector icons"
+    },
+    {
+      "path": "neon_wallpaper.py",
+      "type": "python",
+      "description": "Precomputed 320x240 Neon Horizon scenic wallpaper asset"
     },
     {
       "path": "buzzer.py",
@@ -116,6 +121,11 @@
       "type": "firmware",
       "fqbn": "arduino:zephyr:unoq",
       "description": "STM32U585 companion firmware driving ILI9341 SPI TFT and rotary encoder"
+    },
+    {
+      "path": "unoq_sketch/neon_wallpaper.h",
+      "type": "firmware",
+      "description": "Precomputed 320x240 RGB565 Neon Horizon wallpaper stored in MCU Flash"
     },
     {
       "path": "deploy/unoq/survivex.service",

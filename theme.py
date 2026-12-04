@@ -1,46 +1,51 @@
 """
-SURVIVE-X — Tactical Theme & UI Styling
-High-contrast outdoor palette and geometric drawing helpers for 320x240 TFT.
-Strictly conforms to native 320x240 display boundaries.
+SURVIVE-X — Neon Horizon Theme & UI Styling
+Vibrant Midnight Purple, Neon Lime, Cyan, and Sunset Pink palette
+with rounded glassmorphic cards and modern vector icons for 320x240 TFT.
 """
 
 from enum import Enum, auto
 from typing import Optional, Tuple
 
 # ==============================================================================
-# Palette Constants (Tactical Outdoor Dark Theme)
+# Palette Constants (Stage 6.6.4 — SURVIVE-X NEON HORIZON)
 # ==============================================================================
 
-BLACK = (0, 0, 0)
-BG = (16, 20, 26)                # Deep tactical slate background
-SURFACE = (24, 23, 22)           # Container card / surface background
-PANEL = (25, 32, 42)             # Alternative container card background
-PANEL_ALT = (32, 40, 52)         # Alternative panel background
-EDGE = (58, 54, 52)              # Subtle panel border / divider
-BORDER = (46, 58, 74)            # Container border
-HEADER_BG = (22, 28, 36)         # Top header bar background
-FOOTER_BG = (18, 24, 32)         # Bottom footer bar background
-DIVIDER = (40, 50, 65)           # Header/footer divider line
+BLACK = (0, 0, 0)                # Preserved pure black (required by legacy canvas assertions)
+MIDNIGHT = (16, 9, 31)           # #10091F Neon Horizon midnight background
+BG = (16, 9, 31)                 # #10091F Primary background
+PURPLE = (112, 36, 184)          # #7024B8 Electric purple primary accent
+PURPLE_DARK = (32, 18, 60)       # #20123C Deep violet surface
+SURFACE = (28, 17, 50)           # #1C1132 Dark translucent-look container card
+PANEL = (44, 24, 78)             # #2C184E Focused container / card surface
+PANEL_ALT = (54, 30, 96)         # #361E60 Elevated secondary panel
+EDGE = (82, 46, 134)             # #522E86 Subtle card border / divider
+BORDER = (112, 36, 184)          # #7024B8 Electric purple border
+HEADER_BG = (20, 11, 39)         # #140B27 Top status bar background
+FOOTER_BG = (18, 10, 34)         # #120A22 Bottom action bar background
+DIVIDER = (82, 46, 134)          # #522E86 Header/footer divider line
 
-TEXT_WHITE = (242, 246, 250)     # Crisp primary text
-MUTED = (185, 179, 174)          # Secondary / label text (handheld original)
-TEXT_MUTED = (140, 152, 170)     # Secondary / label text (app.py original)
-TEXT_DARK = (90, 100, 115)       # Dim footnote text
+TEXT_WHITE = (245, 243, 255)     # #F5F3FF Soft white primary text
+MUTED = (186, 172, 214)          # #BAACD6 Soft lilac secondary text
+TEXT_MUTED = (186, 172, 214)     # #BAACD6 Alias for app.py compatibility
+TEXT_DARK = (128, 112, 162)      # #8070A2 Dim footnote text
 
-EMBER = (255, 118, 60)           # Primary tactical orange accent
-CREAM = (255, 224, 195)          # Warm cream highlight
-CYAN = (0, 220, 255)             # Secondary telemetry / GPS accent
-CYAN_DIM = (0, 140, 170)         # Subtle cyan
+NEON_LIME = (198, 255, 0)        # #C6FF00 Primary Neon Lime highlight
+PINK = (243, 138, 205)           # #F38ACD Sunset Pink highlight
+EMBER = (243, 138, 205)          # #F38ACD Warm accent alias
+CREAM = (245, 243, 255)          # #F5F3FF Soft white press highlight
+CYAN = (48, 228, 255)            # #30E4FF Neon cyan telemetry / focus accent
+CYAN_DIM = (22, 104, 140)        # #16688C Subtle cyan fill
 
-GREEN = (45, 220, 115)           # Status OK / Fix / Active
-GREEN_DIM = (20, 55, 32)         # Dark green badge background
-AMBER = (255, 190, 35)           # Warning / Stale GPS / Calibrate
-AMBER_DIM = (60, 45, 12)         # Dark amber badge background
-RED = (255, 68, 68)              # Danger / No Fix / Critical
-RED_DIM = (60, 18, 18)           # Dark red badge background
+GREEN = (198, 255, 0)            # #C6FF00 Active / OK / Lock / Primary neon accent
+GREEN_DIM = (42, 62, 18)         # Dark lime badge background
+AMBER = (255, 196, 64)           # Warning / Stale GPS / Calibrate
+AMBER_DIM = (68, 46, 20)         # Dark amber badge background
+RED = (255, 78, 108)             # Danger / No Fix / Critical
+RED_DIM = (70, 20, 38)           # Dark crimson badge background
 
-SEL_BG = (35, 75, 125)           # Selected menu item background
-SEL_BORDER = (0, 210, 255)       # Selected menu item highlight border
+SEL_BG = (64, 30, 112)           # Selected item background
+SEL_BORDER = (48, 228, 255)      # Selected item highlight border
 
 
 class UIState(Enum):
@@ -55,102 +60,104 @@ class UIState(Enum):
 # Geometric Primitives & Drawing Helpers
 # ==============================================================================
 
-def capsule(display, x: int, y: int, w: int, h: int, fill: Tuple[int, int, int]):
-    """Three nested rectangular spans matching the TFT & simulator silhouette."""
-    if w < 10 or h < 10:
-        display.draw_rect(x, y, w, h, fill)
-        return
-    display.draw_rect(x + 4, y, w - 8, h, fill)
-    display.draw_rect(x + 1, y + 2, w - 2, h - 4, fill)
-    display.draw_rect(x, y + 5, w, h - 10, fill)
+def capsule(display, x: int, y: int, w: int, h: int, fill: Tuple[int, int, int],
+            border_color: Optional[Tuple[int, int, int]] = None):
+    """Draws a smooth pill/capsule button using native rounded rectangles."""
+    r = max(2, min(h // 2, 12))
+    display.draw_rect(x, y, w, h, fill, border_color=border_color, border_radius=r)
 
 
 def draw_card(display, x: int, y: int, w: int, h: int,
               fill: Tuple[int, int, int] = SURFACE,
               border_color: Optional[Tuple[int, int, int]] = EDGE,
               focused: bool = False,
-              pressed: bool = False):
-    """Draws a rounded or bordered container card with focus/press states."""
-    color = EDGE if pressed else (PANEL if focused else fill)
-    b_color = CREAM if pressed else (CYAN if focused else border_color)
-    display.draw_rect(x, y, w, h, color, border_color=b_color)
+              pressed: bool = False,
+              radius: int = 8):
+    """Draws a rounded Neon Horizon container card with focus/press states."""
+    color = PANEL_ALT if pressed else (PANEL if focused else fill)
+    b_color = NEON_LIME if pressed else (CYAN if focused else border_color)
+    display.draw_rect(x, y, w, h, color, border_color=b_color, border_radius=radius)
 
 
 def draw_badge(display, x: int, y: int, text: str,
                bg_color: Tuple[int, int, int],
                text_color: Tuple[int, int, int] = TEXT_WHITE,
                size: str = 'small'):
-    """Draws a compact status badge capsule with centered text."""
+    """Draws a compact pill status badge with centered text."""
     tw = display.measure_text(text, size)
-    bw = tw + 8
+    bw = tw + 10
     bh = 13 if size == 'small' else 16
-    display.draw_rect(x, y, bw, bh, bg_color)
-    display.draw_text(x + 4, y + 1, text, size=size, color=text_color)
+    display.draw_rect(x, y, bw, bh, bg_color, border_radius=min(bh // 2, 6))
+    display.draw_text(x + 5, y + 2, text, size=size, color=text_color)
     return bw
 
 
-def draw_icon(display, icon: str, cx: int, cy: int, color: Tuple[int, int, int]):
-    """Draws procedural vector icons scaled to roughly 16x16 pixels centered at cx, cy."""
+def draw_icon(display, icon: str, cx: int, cy: int, color: Tuple[int, int, int],
+              bg_color: Tuple[int, int, int] = SURFACE):
+    """Draws sleek Neon Horizon vector icons (~16x16) using lightweight primitives."""
     if icon == 'ai':
-        # Chat bubble with spark
-        display.draw_rect(cx - 8, cy - 7, 16, 11, color, border_color=None)
-        display.draw_rect(cx - 6, cy - 5, 12, 7, BLACK)
-        # Tail
-        display.draw_line(cx - 6, cy + 4, cx - 3, cy + 7, color)
-        display.draw_line(cx - 3, cy + 7, cx - 3, cy + 4, color)
-        # Eye dots
-        display.draw_rect(cx - 4, cy - 3, 2, 2, color)
-        display.draw_rect(cx + 2, cy - 3, 2, 2, color)
+        # Modern rounded speech bubble + twin neon spark dots
+        display.draw_rect(cx - 8, cy - 7, 16, 12, color, border_radius=4)
+        display.draw_rect(cx - 6, cy - 5, 12, 8, bg_color, border_radius=2)
+        display.draw_line(cx - 5, cy + 4, cx - 2, cy + 7, color)
+        display.draw_line(cx - 2, cy + 7, cx - 1, cy + 4, color)
+        display.draw_rect(cx - 4, cy - 2, 2, 2, NEON_LIME)
+        display.draw_rect(cx + 2, cy - 2, 2, 2, CYAN)
     elif icon == 'nav':
-        # Navigation arrow pointing North-East
-        display.draw_line(cx - 7, cy + 7, cx, cy - 7, color)
-        display.draw_line(cx, cy - 7, cx + 7, cy + 7, color)
-        display.draw_line(cx + 7, cy + 7, cx, cy + 3, color)
-        display.draw_line(cx, cy + 3, cx - 7, cy + 7, color)
+        # Clean chevron navigation arrow
+        display.draw_line(cx, cy - 8, cx + 7, cy + 7, color)
+        display.draw_line(cx, cy - 8, cx - 7, cy + 7, color)
+        display.draw_line(cx - 7, cy + 7, cx, cy + 2, color)
+        display.draw_line(cx + 7, cy + 7, cx, cy + 2, color)
+        display.draw_line(cx, cy - 5, cx, cy + 1, NEON_LIME)
     elif icon == 'compass':
-        # Compass ring & needle
-        display.draw_rect(cx - 8, cy - 8, 16, 16, color, border_color=None)
-        display.draw_rect(cx - 6, cy - 6, 12, 12, BLACK)
-        display.draw_line(cx, cy - 6, cx, cy + 6, color)
-        display.draw_line(cx - 6, cy, cx + 6, cy, color)
-        display.draw_line(cx, cy - 6, cx - 3, cy, EMBER)
-        display.draw_line(cx, cy - 6, cx + 3, cy, EMBER)
+        # Compass ring with neon north/south diamond needle
+        display.draw_rect(cx - 8, cy - 8, 16, 16, color, border_radius=8)
+        display.draw_rect(cx - 6, cy - 6, 12, 12, bg_color, border_radius=6)
+        display.draw_line(cx, cy - 5, cx - 3, cy, PINK)
+        display.draw_line(cx, cy - 5, cx + 3, cy, PINK)
+        display.draw_line(cx, cy + 5, cx - 3, cy, CYAN)
+        display.draw_line(cx, cy + 5, cx + 3, cy, CYAN)
+        display.draw_rect(cx - 1, cy - 1, 2, 2, TEXT_WHITE)
     elif icon == 'places':
-        # Map location pin
-        display.draw_rect(cx - 5, cy - 8, 10, 9, color)
-        display.draw_rect(cx - 2, cy - 6, 4, 4, BLACK)
-        display.draw_line(cx - 5, cy + 1, cx, cy + 8, color)
-        display.draw_line(cx + 5, cy + 1, cx, cy + 8, color)
+        # Modern map pin with inner beacon
+        display.draw_rect(cx - 6, cy - 8, 12, 11, color, border_radius=5)
+        display.draw_rect(cx - 2, cy - 5, 4, 4, bg_color, border_radius=2)
+        display.draw_line(cx - 4, cy + 2, cx, cy + 8, color)
+        display.draw_line(cx + 4, cy + 2, cx, cy + 8, color)
     elif icon == 'blackbox':
-        # Tactical recorder / cassette / tape box
-        display.draw_rect(cx - 8, cy - 6, 16, 12, color)
-        display.draw_rect(cx - 6, cy - 4, 12, 8, BLACK)
-        display.draw_rect(cx - 5, cy - 2, 3, 3, EMBER)
-        display.draw_rect(cx + 2, cy - 2, 3, 3, EMBER)
-        display.draw_line(cx - 2, cy - 1, cx + 2, cy - 1, color)
+        # Flight / journey waveform recorder module
+        display.draw_rect(cx - 8, cy - 6, 16, 12, color, border_radius=3)
+        display.draw_rect(cx - 6, cy - 4, 12, 8, bg_color, border_radius=2)
+        display.draw_rect(cx - 4, cy - 2, 3, 3, PINK)
+        display.draw_rect(cx + 1, cy - 2, 3, 3, NEON_LIME)
+        display.draw_line(cx - 4, cy + 2, cx + 4, cy + 2, color)
     elif icon == 'system':
-        # Gear / Processor chip
-        display.draw_rect(cx - 6, cy - 6, 12, 12, color)
-        display.draw_rect(cx - 4, cy - 4, 8, 8, BLACK)
-        # Pins
-        for offset in (-4, 0, 4):
-            display.draw_line(cx + offset, cy - 8, cx + offset, cy - 6, color)
-            display.draw_line(cx + offset, cy + 6, cx + offset, cy + 8, color)
-            display.draw_line(cx - 8, cy + offset, cx - 6, cy + offset, color)
-            display.draw_line(cx + 6, cy + offset, cx + 8, cy + offset, color)
+        # Hexagon / hardware core processor badge
+        display.draw_rect(cx - 6, cy - 6, 12, 12, color, border_radius=3)
+        display.draw_rect(cx - 3, cy - 3, 6, 6, bg_color, border_radius=2)
+        for offset in (-3, 3):
+            display.draw_line(cx + offset, cy - 8, cx + offset, cy - 6, CYAN)
+            display.draw_line(cx + offset, cy + 6, cx + offset, cy + 8, CYAN)
+            display.draw_line(cx - 8, cy + offset, cx - 6, cy + offset, CYAN)
+            display.draw_line(cx + 6, cy + offset, cx + 8, cy + offset, CYAN)
     elif icon == 'settings':
-        # Slider / Dial
-        display.draw_rect(cx - 7, cy - 6, 14, 12, color)
-        display.draw_rect(cx - 5, cy - 4, 10, 8, BLACK)
-        display.draw_line(cx - 4, cy - 1, cx + 4, cy - 1, color)
-        display.draw_rect(cx - 1, cy - 3, 3, 5, EMBER)
+        # Quick slider bars
+        display.draw_rect(cx - 7, cy - 6, 14, 12, color, border_radius=3)
+        display.draw_rect(cx - 5, cy - 4, 10, 8, bg_color, border_radius=2)
+        display.draw_line(cx - 4, cy - 1, cx + 4, cy - 1, MUTED)
+        display.draw_rect(cx - 1, cy - 3, 3, 5, NEON_LIME)
     elif icon == 'back':
-        # Left chevron
-        display.draw_line(cx + 4, cy - 6, cx - 4, cy, color)
-        display.draw_line(cx - 4, cy, cx + 4, cy + 6, color)
+        display.draw_line(cx + 4, cy - 5, cx - 3, cy, color)
+        display.draw_line(cx - 3, cy, cx + 4, cy + 5, color)
+    elif icon == 'trash':
+        # Clean delete / trash icon
+        display.draw_line(cx - 5, cy - 4, cx + 5, cy - 4, color)
+        display.draw_rect(cx - 2, cy - 6, 4, 2, color)
+        display.draw_rect(cx - 4, cy - 3, 8, 8, color, border_radius=1)
+        display.draw_rect(cx - 2, cy - 1, 4, 5, bg_color)
     else:
-        # Fallback bullet
-        display.draw_rect(cx - 3, cy - 3, 6, 6, color)
+        display.draw_rect(cx - 3, cy - 3, 6, 6, color, border_radius=2)
 
 
 def _measure(display, text, size='med'):
@@ -170,41 +177,43 @@ def draw_tile(display, x: int, y: int, w: int, h: int,
               icon_name: Optional[str] = None,
               focused: bool = False, pressed: bool = False,
               badge: Optional[str] = None,
-              badge_color: Tuple[int, int, int] = GREEN):
+              badge_color: Tuple[int, int, int] = GREEN,
+              accent_color: Optional[Tuple[int, int, int]] = None):
     """
-    Renders a Tactical Command Centre tile with vector icon, title, subtitle,
-    and optional status badge.
+    Renders a rounded Neon Horizon launcher tile with vector icon, title,
+    optional subtitle, and pill badge.
     """
-    # Background and border
-    bg = EDGE if pressed else (PANEL if focused else SURFACE)
-    border = CREAM if pressed else (CYAN if focused else EDGE)
-    display.draw_rect(x, y, w, h, bg, border_color=border)
+    bg = PANEL_ALT if pressed else (PANEL if focused else SURFACE)
+    accent = accent_color or CYAN
+    border = NEON_LIME if pressed else (NEON_LIME if focused else EDGE)
+    display.draw_rect(x, y, w, h, bg, border_color=border, border_radius=9)
 
-    # Icon placement (centered horizontally above label)
-    icon_color = CREAM if pressed else (EMBER if focused else CYAN)
+    # Top accent glow line inside card when focused
+    if focused or pressed:
+        display.draw_rect(x + 12, y + 1, max(10, w - 24), 2, NEON_LIME if pressed else accent)
+
+    icon_color = TEXT_WHITE if pressed else (NEON_LIME if focused else accent)
     cx = x + w // 2
     if icon_name:
-        draw_icon(display, icon_name, cx, y + 16, icon_color)
+        draw_icon(display, icon_name, cx, y + 20, icon_color, bg_color=bg)
 
-    # Title (centered horizontally, no truncation)
-    t_color = CREAM if pressed else (TEXT_WHITE if focused else TEXT_WHITE)
-    title_size = 'med' if _measure(display, title, 'med') <= w - 6 else 'small'
+    t_color = NEON_LIME if focused else TEXT_WHITE
+    title_size = 'med' if _measure(display, title, 'med') <= w - 8 else 'small'
     tw = _measure(display, title, title_size)
-    tx = x + max(2, (w - tw) // 2)
-    display.draw_text(tx, y + 29, display.fit_text(title, w - 4, title_size),
+    tx = x + max(3, (w - tw) // 2)
+    display.draw_text(tx, y + 36, display.fit_text(title, w - 6, title_size),
                       size=title_size, color=t_color)
 
-    # Subtitle (centered horizontally)
     if subtitle:
         s_color = CYAN if focused else MUTED
         sw = _measure(display, subtitle, 'small')
-        sx = x + max(2, (w - sw) // 2)
-        display.draw_text(sx, y + 46, display.fit_text(subtitle, w - 4, 'small'),
+        sx = x + max(3, (w - sw) // 2)
+        display.draw_text(sx, y + 51, display.fit_text(subtitle, w - 6, 'small'),
                           size='small', color=s_color)
 
-    # Status badge (if present, top-right)
     if badge:
         bw = _measure(display, badge, 'small') + 6
         bx = x + w - bw - 4
-        display.draw_rect(bx, y + 4, bw, 11, badge_color)
-        display.draw_text(bx + 3, y + 5, badge, size='small', color=TEXT_WHITE)
+        display.draw_rect(bx, y + 4, bw, 11, badge_color, border_radius=4)
+        btxt = MIDNIGHT if badge_color == NEON_LIME or badge_color == GREEN else TEXT_WHITE
+        display.draw_text(bx + 3, y + 5, badge, size='small', color=btxt)

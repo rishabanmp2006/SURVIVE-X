@@ -104,6 +104,7 @@ def main():
         "chat.py",
         "handheld.py",
         "theme.py",
+        "neon_wallpaper.py",
         "buzzer.py",
         "journey.py",
         "places.py",

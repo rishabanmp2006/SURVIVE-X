@@ -1,8 +1,8 @@
 {
-  "version": "6.6.3.1",
+  "version": "6.6.4",
   "target_dir": "/home/arduino/SURVIVE-X",
   "files": {
-    "app.py": "890a8a38b48641a674da8837d2aedcb8a3e3a3c90793abb1b5ce46db043ae956",
+    "app.py": "fe70bbd7169453e4b097c07e9a4e075ed1ce1a386a591670674e2e259b733187",
     "navigation.py": "a72505be867ece3b98186db18361360fce5ec93421239016546290c214d675fb",
     "hardware_sensors.py": "3f076f7476ce606eb3d438bc5f963fd2363fd0bfc8e85d0b0f59ab3c752549c5",
     "sensor_sources.py": "7fbc29475ca63652e0c3328dc4863a56dba0c9368c27ad14d2ef95a24e888434",
@@ -16,8 +16,8 @@
     "bench_compass_cal.json": "8894be2c2fc618aa25fd6a181de9625ca0d001155d81feeeca54045a557e2524",
     "ai_worker.py": "955ed2c5507f0ff7246206d1d0f118bcb737c48b5220981c577a514a2fad40c7",
     "chat.py": "c1dacb45b40b4082988dce1ab270cfd6a1457bbbbf1edfaecc6cef06f88def65",
-    "handheld.py": "d837f98fbe16b6f826854cc83e5488b45cbde103ff76cfd7e157b4410d95691c",
-    "theme.py": "8f75c2c3951ff5e3eb78c80b368c7269cafff37a671789581d44bbf092e1c197",
+    "handheld.py": "b203eef4a618d9c1076345c34e7bb1d9a22de06ba1dad14a66acbe18a2d6c435",
+    "theme.py": "a18dbd18abece3e2c0199e8c4afc9b2d922b5b707e9247645d32761cacda0f56",
     "buzzer.py": "48364366dba1d6d58e53d5dfbe9a7b60e58b72b8ab4178602a4e08c4e9ee4fa1",
     "phone_bridge.py": "cf8b596e72f4d1be32e701ebe4bb3d65270f3e176197f57563b8608d3a0b1e01",
     "journey.py": "fddd80973a82bdb82b23490158fcaf618c34b5d393690731a956b21e55228d96",
@@ -25,13 +25,13 @@
     "places.py": "ca03874a65a4e00ccff4df857ebf859f6aa0d57d3b1fd9c5e7f7cff7e864f7d0",
     "places.db": "5e9c5f7baa7237c287a699b14d3a76e0884a19eb8fa6a056d67f56dac6d910e3",
     "places_bengaluru.db": "5bb3f449bcca35aef1950e861aa6e2d854c1518e452e248b1c4bc37417050bca",
-    "wokwi/display_adapter.py": "d54869f93b5a1de445fd1ac7e4a244b5ba2228a6ad60fbe12362299a25f41a5a",
-    "unoq_sketch/unoq_sketch.ino": "24a3160365bb9432e1267a0cd5f8f9b28f307344d1fabb67c7c4d92bc0f4c64e",
+    "wokwi/display_adapter.py": "04ba0050f942045cfa355cf9160ea6b1c4771d1ffbfb79c41d96441edb6bd645",
+    "unoq_sketch/unoq_sketch.ino": "aa69c9a01b3693eecc2019c76243e67d3c46fa40b9dc817d514e118196cd9e7b",
     "deploy/unoq/install.sh": "cbedb404f89c676ab6b2b73b858a49c1c7dc4a2cfe27306aae660c19aa3101d1",
     "deploy/unoq/start.sh": "cc4cd99fa2feeb06a4f373475c9deb1704c16aed95b1a8be9be619d20248561c",
     "deploy/unoq/stop.sh": "dc911a8c9c1566d36814f1d20f11d3dbc116b197c9c744eeab0f65b38872eefa",
     "deploy/unoq/restart.sh": "e3011fea36faedf19d6a7ff67d1a9edea37870a10c9eaf154b845c44054087a6",
-    "deploy/unoq/check_assets.py": "be80e7523d3f7f52499cb85fa410c2b5f7f407944a7362ea514c6057227da3a4",
+    "deploy/unoq/check_assets.py": "300087c1d6962b7cbcfe7ea96e41e508e9e797eaa0e2c58fe8fcbb993a699295",
     "deploy/unoq/survivex.service": "d80cc659ed155f97555ec34e1b89d3999aa9d0158825689903b7133ec27e7d75",
     "diag_compass_60s.py": "b27a101a20d169aa93c74007960bfa52899240b2a2a9067bf2f5f21b5f250aa0",
     "deploy/unoq/diag_compass_60s.py": "b27a101a20d169aa93c74007960bfa52899240b2a2a9067bf2f5f21b5f250aa0",
@@ -44,6 +44,8 @@
     "runtime_profiler.py": "f183306863d4a3f2012d1e2676d4029a1191c4df32195d7fa3e6cc63a4ad4928",
     "tools/web/phone_share.html": "db626c0ad34904bdc5b43c3d267f8e0dcdbb8a54af5e60e55229d6cb236538d4",
     "tools/web/rescue.html": "337cfd5317cbcd47638fe4f5e76500270be65f0ed0fe81841fb72fe63cdc8b0c",
-    "unoq_sketch/tft_transfer.h": "7ee466d364bbe059bee6dfb3453198bf1ba16255a6baea04c7884eb50ef78dbd"
+    "unoq_sketch/tft_transfer.h": "7ee466d364bbe059bee6dfb3453198bf1ba16255a6baea04c7884eb50ef78dbd",
+    "neon_wallpaper.py": "0ed5a45d3b73a933a16e85f83cf421515672718b51311e1e78aec7f043f59de0",
+    "unoq_sketch/neon_wallpaper.h": "d75e968ecb9cebc103e2553b544ea3c7570f0bc60af4a5bc1fca20f50d367ae0"
   }
 }

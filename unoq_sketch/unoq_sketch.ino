@@ -9,6 +9,7 @@
 
 #include <Arduino.h>
 #include "dial_motion.h"
+#include "neon_wallpaper.h"
 #include "tft_transfer.h"
 #include <zephyr/kernel.h>
 #include <SPI.h>
@@ -519,14 +520,26 @@ bool parseOp(JsonArrayConst op) {
     ++parsedCount;
     return true;
   }
-  if (op[0] == "r" && op.size() == 7) {
+  if (op[0] == "w" && op.size() == 5) {
+    int x = op[1], y = op[2], w = op[3], h = op[4];
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > 320 || y + h > 240) return false;
+    p.kind = 'w';
+    p.a = x; p.b = y; p.c = w; p.d = h;
+    p.minY = y;
+    p.maxY = y + h - 1;
+    ++parsedCount;
+    return true;
+  }
+  if ((op[0] == "r" && op.size() == 7) || (op[0] == "R" && op.size() == 8)) {
     int x = op[1], y = op[2], w = op[3], h = op[4];
     if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > 320 || y + h > 240) return false;
     p.kind = 'r';
     p.a = x; p.b = y; p.c = w; p.d = h;
     p.color = op[5].as<uint16_t>();
-    p.flags = op[6].isNull() ? 0 : 1;
-    p.color2 = p.flags ? op[6].as<uint16_t>() : 0;
+    uint8_t hasStroke = op[6].isNull() ? 0 : 1;
+    uint8_t rad = (op.size() == 8) ? (uint8_t)constrain(op[7].as<int>(), 0, 15) : 0;
+    p.flags = (uint8_t)(hasStroke | (rad << 1));
+    p.color2 = hasStroke ? op[6].as<uint16_t>() : 0;
     p.minY = y;
     p.maxY = y + h - 1;
     ++parsedCount;
@@ -613,12 +626,32 @@ void drawParsedOp(const ParsedOp &p, Adafruit_GFX &surface, int top, bool buffer
     }
     return;
   }
+  if (p.kind == 'w') {
+    if (buffered) {
+      int y0 = max((int)p.b, top);
+      int y1 = min((int)(p.b + p.d), top + 16);
+      uint16_t *dst = band.getBuffer();
+      for (int y = y0; y < y1; ++y) {
+        memcpy(&dst[(y - top) * 320 + p.a], &neonWallpaper[y * 320 + p.a], (size_t)p.c * sizeof(uint16_t));
+      }
+    } else {
+      transferRegion(p.a, p.b, p.c, p.d, &neonWallpaper[p.b * 320 + p.a], 320);
+    }
+    return;
+  }
   if (p.kind == 'r') {
     if (p.a <= dialX + 40 && p.a + p.c > dialX + 40 && p.b <= dialY + 40 && p.b + p.d > dialY + 40) {
       if (!activeIsDelta || strcmp(activeScreen, "NAVIGATION") != 0) animating = false;
     }
-    surface.fillRect(p.a, p.b - top, p.c, p.d, p.color);
-    if (p.flags) surface.drawRect(p.a, p.b - top, p.c, p.d, p.color2);
+    uint8_t rad = (p.flags >> 1) & 0x0F;
+    bool hasStroke = (p.flags & 1) != 0;
+    if (rad > 0) {
+      surface.fillRoundRect(p.a, p.b - top, p.c, p.d, rad, p.color);
+      if (hasStroke) surface.drawRoundRect(p.a, p.b - top, p.c, p.d, rad, p.color2);
+    } else {
+      surface.fillRect(p.a, p.b - top, p.c, p.d, p.color);
+      if (hasStroke) surface.drawRect(p.a, p.b - top, p.c, p.d, p.color2);
+    }
     return;
   }
   if (p.kind == 'l') {
@@ -642,6 +675,7 @@ bool insideRect(const ParsedOp &op, const ParsedOp &rect) {
   if (op.minY < rect.b || op.maxY >= rect.b + rect.d) return false;
   int left = op.a, right = left;
   switch (op.kind) {
+    case 'w':
     case 'r': right = left + op.c - 1; break;
     case 't': right = left + 6 * op.flags * op.d - 1; break;
     case 'l': left = min(op.a, op.c); right = max(op.a, op.c); break;
@@ -850,13 +884,13 @@ void processProtocolRecord(const char *buf) {
     if (!activeIsDelta && band.getBuffer()) {
       // Preserve FULL semantics even for clipped or transparent first primitives.
       const ParsedOp &first = parsedOps[0];
-      bool opaque = parsedCount && first.kind == 'r' && first.a == 0 && first.b == 0 &&
+      bool opaque = parsedCount && (first.kind == 'r' || first.kind == 'w') && first.a == 0 && first.b == 0 &&
                     first.c == 320 && first.d == 240;
       paintRegion(0, parsedCount, 0, 0, 320, 240, !opaque);
     } else {
       for (unsigned i = 0; i < parsedCount;) {
         const ParsedOp &base = parsedOps[i];
-        if (base.kind == 'r' && band.getBuffer()) {
+        if ((base.kind == 'r' || base.kind == 'w') && band.getBuffer()) {
           unsigned end = i + 1;
           while (end < parsedCount && insideRect(parsedOps[end], base)) ++end;
           paintRegion(i, end, base.a, base.b, base.c, base.d, false);
@@ -1590,7 +1624,7 @@ void pollTouch() {
       if (touchEnabled && guiActive && gestureFrame && hasTouchCal) {
         int sx=constrain(lround(calA0*x+calA1*y+calA2),0,319);
         int sy=constrain(lround(calB0*x+calB1*y+calB2),0,239);
-        tft.drawCircle(sx,sy,3,0x2CF2);
+        tft.drawCircle(sx,sy,3,0x373F);
         touchDrawUs=micros();
       }
     } else if (now-lastMove>=15000 && (abs(x-oldX)>18 || abs(y-oldY)>18)) phase="move";
@@ -1612,16 +1646,19 @@ void pollTouch() {
 }
 
 // ---------------------------------------------------------------------------
-// Minimalist Premium MCU Boot Screen (Stage 6.3.1 Visual Refinement)
+// SURVIVE-X Neon Horizon MCU Boot Screen (Stage 6.6.4)
 // ---------------------------------------------------------------------------
-constexpr uint16_t SX_BG      = 0x0841; // #080A0C near-black background
-constexpr uint16_t SX_TRACK   = 0x18E4; // #1A1E24 subtle progress track
-constexpr uint16_t SX_ORANGE  = 0xFBC5; // #FF7929 tactical orange accent
-constexpr uint16_t SX_WHITE   = 0xFFFF; // Crisp white wordmark
-constexpr uint16_t SX_TAG     = 0xCE7A; // #C8CDD6 tagline silver-grey
-constexpr uint16_t SX_STATUS  = 0x8CD4; // #8E95A0 status grey
-constexpr uint16_t SX_FOOTER  = 0x5B0D; // #5C636E subtle footer grey
-constexpr uint16_t SX_AMBER   = 0xFDF0; // Genuine delay/error highlight
+constexpr uint16_t SX_BG      = 0x1043; // #10091F midnight purple card
+constexpr uint16_t SX_TRACK   = 0x2087; // #20123C subtle loading track
+constexpr uint16_t SX_PURPLE  = 0x7137; // #7024B8 electric purple border
+constexpr uint16_t SX_LIME    = 0xC7E0; // #C6FF00 neon lime primary accent
+constexpr uint16_t SX_CYAN    = 0x373F; // #30E4FF neon cyan accent
+constexpr uint16_t SX_PINK    = 0xF459; // #F38ACD sunset pink accent
+constexpr uint16_t SX_WHITE   = 0xF79F; // #F5F3FF soft white wordmark
+constexpr uint16_t SX_TAG     = 0x373F; // #30E4FF tagline cyan
+constexpr uint16_t SX_STATUS  = 0xBD7A; // #BAACD6 soft lilac status
+constexpr uint16_t SX_FOOTER  = 0x8394; // #8070A2 muted lilac footer
+constexpr uint16_t SX_AMBER   = 0xFE28; // #FFC440 genuine delay/error highlight
 
 void drawThickLine(int x0, int y0, int x1, int y1, uint16_t color) {
   tft.drawLine(x0, y0, x1, y1, color);
@@ -1629,60 +1666,54 @@ void drawThickLine(int x0, int y0, int x1, int y1, uint16_t color) {
 }
 
 void drawBootMountain() {
-  // Sharp two-peak mountain outline centered at x=160 in upper half (y=24..94)
-  drawThickLine(86, 94, 114, 62, SX_ORANGE);
-  drawThickLine(114, 62, 120, 66, SX_ORANGE);
-  drawThickLine(120, 66, 144, 24, SX_ORANGE);
-  drawThickLine(144, 24, 170, 68, SX_ORANGE);
-  drawThickLine(170, 68, 196, 40, SX_ORANGE);
-  drawThickLine(196, 40, 216, 68, SX_ORANGE);
-  drawThickLine(216, 68, 220, 65, SX_ORANGE);
-  drawThickLine(220, 65, 234, 94, SX_ORANGE);
-  drawThickLine(80, 94, 240, 94, SX_ORANGE);
-
-  // Angular summit ridge & facet details
-  tft.drawLine(144, 24, 139, 46, SX_ORANGE);
-  tft.drawLine(139, 46, 147, 58, SX_ORANGE);
-  tft.drawLine(147, 58, 141, 78, SX_ORANGE);
-  tft.drawLine(196, 40, 192, 58, SX_ORANGE);
-  tft.drawLine(192, 58, 198, 70, SX_ORANGE);
-  tft.drawLine(198, 70, 194, 84, SX_ORANGE);
-  tft.drawLine(170, 68, 161, 84, SX_ORANGE);
+  // Compact stylized two-peak mountain emblem in starry sky (x=122..198, y=18..50)
+  drawThickLine(122, 50, 146, 20, SX_LIME);
+  drawThickLine(146, 20, 162, 42, SX_LIME);
+  drawThickLine(162, 42, 178, 26, SX_CYAN);
+  drawThickLine(178, 26, 198, 50, SX_CYAN);
+  drawThickLine(120, 50, 200, 50, SX_PURPLE);
+  tft.drawLine(146, 20, 143, 35, SX_WHITE);
+  tft.drawLine(178, 26, 175, 39, SX_PINK);
 }
 
 void drawBootStatusLine(const char *msg, uint16_t color) {
-  tft.fillRect(20, 182, 280, 14, SX_BG);
+  tft.fillRect(44, 192, 232, 14, SX_BG);
   int len = strlen(msg);
-  int x = max(8, (320 - len * 6) / 2);
-  tft.setCursor(x, 184);
+  int x = max(44, (320 - len * 6) / 2);
+  tft.setCursor(x, 195);
   tft.setTextSize(1);
   tft.setTextColor(color);
   tft.print(msg);
 }
 
 void drawBootScreen() {
-  tft.fillScreen(SX_BG);
+  // Draw Neon Horizon sunset & mountain wallpaper directly from Flash
+  transferRegion(0, 0, 320, 240, neonWallpaper, 320);
   drawBootMountain();
 
-  // Bold white SURVIVE-X wordmark with "-X" in #FF7929 (size 3: 9*18 = 162px)
+  // Floating Midnight rounded panel preserving scenic mountains/sun above
+  tft.fillRoundRect(36, 126, 248, 86, 10, SX_BG);
+  tft.drawRoundRect(36, 126, 248, 86, 10, SX_PURPLE);
+
+  // Prominent soft-white SURVIVE-X wordmark with "-X" in Neon Lime (size 3: 9*18 = 162px)
   tft.setTextSize(3);
-  tft.setCursor(80, 112);
+  tft.setCursor(79, 136);
   tft.setTextColor(SX_WHITE);
   tft.print("SURVIVE");
-  tft.setCursor(206, 112);
-  tft.setTextColor(SX_ORANGE);
+  tft.setCursor(205, 136);
+  tft.setTextColor(SX_LIME);
   tft.print("-X");
 
   // Tagline: "INTELLIGENCE. ANYWHERE." (23*6 = 138px -> x=91)
   tft.setTextSize(1);
-  tft.setCursor(91, 144);
+  tft.setCursor(91, 165);
   tft.setTextColor(SX_TAG);
   tft.print("INTELLIGENCE. ANYWHERE.");
 
-  // Thin indeterminate loading bar track (x=80..240, y=168, w=160, h=4)
-  tft.fillRect(80, 168, 160, 4, SX_TRACK);
+  // Thin indeterminate neon-lime loading track (x=68..252, y=181, w=184, h=4)
+  tft.fillRoundRect(68, 181, 184, 4, 2, SX_TRACK);
 
-  // Grey initialization status
+  // Soft lilac initialization status
   drawBootStatusLine("INITIALIZING SYSTEM...", SX_STATUS);
 
   // Subtle footer: "DEVELOPED BY SYMBIOTE" (21*6 = 126px -> x=97)
@@ -1696,7 +1727,6 @@ void animateBootScreen() {
   if (!bootScreenActive || firstFrameDrawn) return;
   uint32_t now = millis();
 
-  // Keep internal diagnostics updated without cluttering the normal boot UI
   if ((uint8_t)qmcPhase != lastBootQmcPhase) {
     lastBootQmcPhase = (uint8_t)qmcPhase;
   }
@@ -1729,12 +1759,12 @@ void animateBootScreen() {
 
   if (now - lastBootAnimMs >= 45) {
     lastBootAnimMs = now;
-    constexpr int trackX = 80;
-    constexpr int trackY = 168;
-    constexpr int trackW = 160;
-    constexpr int barW = 44;
-    tft.fillRect(trackX, trackY, trackW, 4, SX_TRACK);
-    tft.fillRect(trackX + bootAnimPos, trackY, barW, 4, SX_ORANGE);
+    constexpr int trackX = 68;
+    constexpr int trackY = 181;
+    constexpr int trackW = 184;
+    constexpr int barW = 48;
+    tft.fillRoundRect(trackX, trackY, trackW, 4, 2, SX_TRACK);
+    tft.fillRoundRect(trackX + bootAnimPos, trackY, barW, 4, 2, SX_LIME);
     bootAnimPos += bootAnimDir * 6;
     if (bootAnimPos >= trackW - barW) {
       bootAnimPos = trackW - barW;

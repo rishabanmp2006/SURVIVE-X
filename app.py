@@ -77,29 +77,33 @@ def format_bearing(degrees):
 
 
 class Colors:
-    BG = (16, 20, 26)                # Deep tactical slate background
-    PANEL = (25, 32, 42)             # Container card background
-    PANEL_ALT = (32, 40, 52)         # Alternative panel background
-    PANEL_BORDER = (46, 58, 74)      # Subtle panel border
-    HEADER_BG = (22, 28, 36)         # Top header bar background
-    FOOTER_BG = (18, 24, 32)         # Bottom footer bar background
-    DIVIDER = (40, 50, 65)           # Header/footer divider line
-    
-    TEXT_WHITE = (242, 246, 250)     # Crisp primary text
-    TEXT_MUTED = (140, 152, 170)     # Secondary / label text
-    TEXT_DARK = (90, 100, 115)       # Dim footnote text
-    
-    CYAN = (0, 220, 255)             # Accent / title / bearing
-    CYAN_DIM = (0, 140, 170)         # Subtle cyan
-    GREEN = (45, 220, 115)           # OK / Lock / Active destination
-    GREEN_DIM = (20, 55, 32)         # Dark green badge background
-    AMBER = (255, 190, 35)           # Warning / Stale GPS / Heading missing
-    AMBER_DIM = (60, 45, 12)         # Dark amber badge background
-    RED = (255, 68, 68)              # Danger / No Fix / Invalid Coords
-    RED_DIM = (60, 18, 18)           # Dark red badge background
-    
-    SEL_BG = (35, 75, 125)           # Selected menu item background
-    SEL_BORDER = (0, 210, 255)       # Selected menu item highlight border
+    MIDNIGHT = (16, 9, 31)           # #10091F Neon Horizon midnight background
+    BG = (16, 9, 31)                 # #10091F Primary dark midnight canvas
+    PURPLE = (112, 36, 184)          # #7024B8 Electric purple accent
+    PANEL = (28, 17, 50)             # #1C1132 Container card background
+    PANEL_ALT = (44, 24, 78)         # #2C184E Alternative elevated panel
+    PANEL_BORDER = (82, 46, 134)     # #522E86 Subtle panel border
+    HEADER_BG = (20, 11, 39)         # #140B27 Top header bar background
+    FOOTER_BG = (18, 10, 34)         # #120A22 Bottom footer bar background
+    DIVIDER = (82, 46, 134)          # #522E86 Header/footer divider line
+
+    TEXT_WHITE = (245, 243, 255)     # #F5F3FF Soft white primary text
+    TEXT_MUTED = (186, 172, 214)     # #BAACD6 Soft lilac secondary text
+    TEXT_DARK = (128, 112, 162)      # #8070A2 Dim footnote text
+
+    NEON_LIME = (198, 255, 0)        # #C6FF00 Primary Neon Lime accent
+    PINK = (243, 138, 205)           # #F38ACD Sunset Pink highlight
+    CYAN = (48, 228, 255)            # #30E4FF Neon cyan accent
+    CYAN_DIM = (22, 104, 140)        # #16688C Subtle cyan
+    GREEN = (198, 255, 0)            # #C6FF00 OK / Lock / Active destination
+    GREEN_DIM = (42, 62, 18)         # Dark lime badge background
+    AMBER = (255, 196, 64)           # Warning / Stale GPS / Heading missing
+    AMBER_DIM = (68, 46, 20)         # Dark amber badge background
+    RED = (255, 78, 108)             # Danger / No Fix / Invalid Coords
+    RED_DIM = (70, 20, 38)           # Dark crimson badge background
+
+    SEL_BG = (64, 30, 112)           # Selected menu item background
+    SEL_BORDER = (48, 228, 255)      # Selected menu item highlight border
 
 
 # ==============================================================================
@@ -175,6 +179,10 @@ class DisplayAdapter(ABC):
     def clear(self, color: Tuple[int, int, int] = Colors.BG) -> None:
         pass
 
+    def draw_wallpaper(self, x: int = 0, y: int = 0, w: int = 320, h: int = 240) -> None:
+        """Draw the Neon Horizon scenic mountain wallpaper background."""
+        self.clear(Colors.BG)
+
     @abstractmethod
     def draw_rect(
         self,
@@ -214,10 +222,10 @@ class DisplayAdapter(ABC):
         pass
 
     def draw_nav_arrow(self, cx, cy, radius, angle_deg, status, label):
-        self.draw_circle(cx, cy, radius, (40, 50, 65), 2)
+        self.draw_circle(cx, cy, radius, Colors.DIVIDER, 2)
         for x, y in ((0, -1), (1, 0), (0, 1), (-1, 0)):
             self.draw_line(cx + x * radius, cy + y * radius,
-                           cx + x * (radius - 4), cy + y * (radius - 4), (80, 95, 115))
+                           cx + x * (radius - 4), cy + y * (radius - 4), Colors.TEXT_MUTED)
         if status == "OK" and angle_deg is not None:
             length = radius - 6
             shape = [(0, -1), (.55, .45), (.20, .25), (.20, .85),
@@ -225,10 +233,10 @@ class DisplayAdapter(ABC):
             angle = math.radians(angle_deg)
             points = [(round(cx + length * (x * math.cos(angle) - y * math.sin(angle))),
                        round(cy + length * (x * math.sin(angle) + y * math.cos(angle)))) for x, y in shape]
-            color = Colors.GREEN if abs(angle_deg) < 15 else Colors.CYAN if abs(angle_deg) < 90 else Colors.AMBER
+            color = Colors.NEON_LIME if abs(angle_deg) < 15 else Colors.CYAN if abs(angle_deg) < 90 else Colors.PINK
             self.draw_polygon(points, color)
             self.draw_polygon(points, Colors.TEXT_WHITE, 1)
-            self.draw_circle(cx, cy, 3, (20, 26, 34))
+            self.draw_circle(cx, cy, 3, Colors.MIDNIGHT)
         elif status == "ARRIVED":
             self.draw_circle(cx, cy, radius - 6, Colors.GREEN, 3)
             self.draw_circle(cx, cy, (radius - 6) // 2, Colors.GREEN, 2)
@@ -256,6 +264,14 @@ class HeadlessDisplayAdapter(DisplayAdapter):
     def clear(self, color: Tuple[int, int, int] = Colors.BG) -> None:
         self.draw_log.clear()
         self.arrow_log.clear()
+
+    def draw_wallpaper(self, x: int = 0, y: int = 0, w: int = 320, h: int = 240) -> None:
+        if x < 0 or y < 0 or (x + w) > self.WIDTH or (y + h) > self.HEIGHT:
+            raise ValueError(f"Wallpaper ({x}, {y}, {w}, {h}) exceeds 320x240 bounds.")
+        if x == 0 and y == 0 and w == self.WIDTH and h == self.HEIGHT:
+            self.draw_log.clear()
+            self.arrow_log.clear()
+        self.draw_log.append({"type": "wallpaper", "x": x, "y": y, "w": w, "h": h})
 
     def draw_rect(
         self,
@@ -348,12 +364,22 @@ class PygameDisplayAdapter(DisplayAdapter):
         self.window = pygame.display.set_mode((self.WIDTH * self.scale, self.HEIGHT * self.scale))
 
         pygame.font.init()
-        self.fonts = {
-            "small": pygame.font.Font(None, 14),
-            "med": pygame.font.Font(None, 18),
-            "large": pygame.font.Font(None, 24),
-            "huge": pygame.font.Font(None, 34),
-        }
+        sans = pygame.font.match_font("dejavusans,liberationsans,helvetica,arial,notosans")
+        if sans:
+            self.fonts = {
+                "small": pygame.font.Font(sans, 10),
+                "med": pygame.font.Font(sans, 13),
+                "large": pygame.font.Font(sans, 18),
+                "huge": pygame.font.Font(sans, 25),
+            }
+        else:
+            self.fonts = {
+                "small": pygame.font.Font(None, 14),
+                "med": pygame.font.Font(None, 18),
+                "large": pygame.font.Font(None, 24),
+                "huge": pygame.font.Font(None, 34),
+            }
+        self._wallpaper_surface = None
         kannada = pygame.font.match_font("notosanskannada,kannadasangammn")
         self.kannada_fonts = {}
         if kannada:
@@ -371,6 +397,17 @@ class PygameDisplayAdapter(DisplayAdapter):
 
     def clear(self, color: Tuple[int, int, int] = Colors.BG) -> None:
         self.surface.fill(color)
+
+    def draw_wallpaper(self, x: int = 0, y: int = 0, w: int = 320, h: int = 240) -> None:
+        if self._wallpaper_surface is None:
+            from neon_wallpaper import get_rgb_bytes, WIDTH, HEIGHT
+            self._wallpaper_surface = pygame.image.frombuffer(
+                get_rgb_bytes(), (WIDTH, HEIGHT), "RGB"
+            ).convert()
+        if x == 0 and y == 0 and w == self.WIDTH and h == self.HEIGHT:
+            self.surface.blit(self._wallpaper_surface, (0, 0))
+        else:
+            self.surface.blit(self._wallpaper_surface, (x, y), pygame.Rect(x, y, w, h))
 
     def draw_rect(
         self,

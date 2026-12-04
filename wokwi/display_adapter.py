@@ -68,8 +68,19 @@ class TFTDisplay(DisplayAdapter):
         if color is not None:
             self.ops.append(['r', 0, 0, 320, 240, rgb565(color), None])
 
+    def draw_wallpaper(self, x=0, y=0, w=320, h=240):
+        if x == 0 and y == 0 and w == 320 and h == 240:
+            self.ops = [['w', 0, 0, 320, 240]]
+            self.background = Colors.BG
+        else:
+            self.ops.append(['w', x, y, w, h])
+
     def draw_rect(self, x, y, w, h, color, border_color=None, border_width=1, border_radius=0):
-        self.ops.append(['r', x, y, w, h, rgb565(color), rgb565(border_color) if border_color else None])
+        bc = rgb565(border_color) if border_color else None
+        if border_radius and border_radius > 0:
+            self.ops.append(['R', x, y, w, h, rgb565(color), bc, min(15, int(border_radius))])
+        else:
+            self.ops.append(['r', x, y, w, h, rgb565(color), bc])
 
     def draw_line(self, x1, y1, x2, y2, color, width=1):
         self.ops.append(['l', max(0, min(x1, 319)), max(0, min(y1, 239)),
@@ -176,7 +187,7 @@ class ActionReceiver:
 
 def bounds(op):
     kind = op[0]
-    if kind == 'r':
+    if kind in ('r', 'R', 'w'):
         return op[1], op[2], op[1]+op[3], op[2]+op[4]
     if kind == 't':
         return op[1], op[2], op[1]+6*op[3]*len(op[5]), op[2]+8*op[3]
@@ -238,7 +249,7 @@ def region_delta(old, new, damage=()):
     for rect in damage:
         # The MCU feedback ring can overlay a glyph. Restore its full cell row.
         regions.append(rect)
-        regions.extend(bounds(op) for op in new if op[0] != 'r' and intersects(rect,bounds(op)))
+        regions.extend(bounds(op) for op in new if op[0] not in ('r', 'R', 'w') and intersects(rect, bounds(op)))
     merged = []
     for region in regions:
         index = 0
@@ -253,13 +264,22 @@ def region_delta(old, new, damage=()):
             else:
                 index += 1
         merged.append(region)
+    def _op_covers_flat(op, reg):
+        kind = op[0]
+        if kind in ('r', 'w'):
+            return op[1] <= reg[0] and op[2] <= reg[1] and op[1] + op[3] >= reg[2] and op[2] + op[4] >= reg[3]
+        if kind == 'R':
+            rad = op[7]
+            return ((op[1] + rad <= reg[0] and reg[2] <= op[1] + op[3] - rad and op[2] <= reg[1] and reg[3] <= op[2] + op[4]) or
+                    (op[1] <= reg[0] and reg[2] <= op[1] + op[3] and op[2] + rad <= reg[1] and reg[3] <= op[2] + op[4] - rad))
+        return False
+
     result = []
     for region in merged:
         # Opaque fills hide every earlier layer inside this dirty rectangle.
         start = 0
         for idx in range(len(new)-1, -1, -1):
-            op = new[idx]
-            if op[0] == 'r' and op[1] <= region[0] and op[2] <= region[1] and op[1]+op[3] >= region[2] and op[2]+op[4] >= region[3]:
+            if _op_covers_flat(new[idx], region):
                 start = idx
                 break
         for op in new[start:]:
@@ -270,14 +290,21 @@ def region_delta(old, new, damage=()):
                       rect[2]<=region[2] and rect[3]<=region[3])
             if inside:
                 result.append(op)
-            elif op[0]=='r':
+            elif op[0] == 'w':
+                x1=max(rect[0],region[0]); y1=max(rect[1],region[1])
+                x2=min(rect[2],region[2]); y2=min(rect[3],region[3])
+                result.append(['w', x1, y1, x2-x1, y2-y1])
+            elif op[0] in ('r', 'R'):
+                if op[0] == 'R' and not _op_covers_flat(op, (max(rect[0], region[0]), max(rect[1], region[1]), min(rect[2], region[2]), min(rect[3], region[3]))):
+                    return None
                 x1=max(rect[0],region[0]); y1=max(rect[1],region[1])
                 x2=min(rect[2],region[2]); y2=min(rect[3],region[3])
                 result.append(['r',x1,y1,x2-x1,y2-y1,op[5],None])
                 if op[6] is not None:
                     l,t,r,b = rect
-                    for edge in ((l,t,r,t+1),(l,b-1,r,b),(l,t,l+1,b),(r-1,t,r,b)):
-                        if intersects(edge,region):
+                    rad = op[7] if op[0] == 'R' else 0
+                    for edge in ((l+rad,t,r-rad,t+1),(l+rad,b-1,r-rad,b),(l,t+rad,l+1,b-rad),(r-1,t+rad,r,b-rad)):
+                        if edge[0] < edge[2] and edge[1] < edge[3] and intersects(edge,region):
                             x,y=max(edge[0],x1),max(edge[1],y1)
                             result.append(['r',x,y,min(edge[2],x2)-x,min(edge[3],y2)-y,op[6],None])
             elif op[0] == 't' and region[1] <= rect[1] and rect[3] <= region[3]:
