@@ -313,9 +313,16 @@ class Handheld:
                 if left <= x < left + w and top <= y < top + h:
                     return (i, cmd)
             # 2. Tolerant match (3-pixel margin for button seams and edge touches)
+            nearest = None
             for i, (left, top, w, h, cmd) in enumerate(self.targets):
                 if left - 3 <= x < left + w + 3 and top - 3 <= y < top + h + 3:
-                    return (i, cmd)
+                    dx = max(left-x, 0, x-(left+w-1))
+                    dy = max(top-y, 0, y-(top+h-1))
+                    distance = dx*dx + dy*dy
+                    if nearest is None or distance < nearest[0]:
+                        nearest = distance, i, cmd
+            if nearest:
+                return nearest[1:]
         return (None, None)
 
     def contact(self, phase, x, y, now=None):
@@ -328,7 +335,8 @@ class Handheld:
         if phase == 'down':
             if self.press and now - self.press[4] > 2:
                 self.press = None
-            if self.press is None and now - self.last_up >= 0.03:
+            debounce = 0 if self.editor else 0.03
+            if self.press is None and now - self.last_up >= debounce:
                 self.vertical_drag = False
                 self.press = (self.context(), cmd, x, y, now, False)
                 if cmd == 'del':
@@ -343,12 +351,15 @@ class Handheld:
             self.vertical_drag = True
         if phase == 'move':
             self.press = (ctx, target, sx, sy, started, moved)
+            if moved or cmd != target:
+                self.del_press_start = None
             if target == 'del' and self.del_press_start is not None:
                 if now - self.del_press_start >= 0.4 and now - self.del_last_repeat >= 0.08:
                     self.del_last_repeat = now
                     self.activate('del')
                     buzzer.play(SoundEvent.KEYPRESS)
             return
+        repeated = target == 'del' and self.del_last_repeat > started
         self.press = None
         self.del_press_start = None
         self.last_up = now
@@ -370,10 +381,13 @@ class Handheld:
                 return
             if abs(y - sy) > 28 and abs(y - sy) > abs(x - sx):
                 self.scroll(1 if y < sy else -1)
-        elif target is not None and target == cmd:
+        elif target is not None and target == cmd and not repeated:
             buzzer.play(SoundEvent.KEYPRESS)
             self.focus = index
+            # A debounced release identifies a distinct physical keypress.
+            self.last_char_val = None
             self.ui.handle_action(self.actions.SELECT)
+            return True
 
     def scroll(self, step):
         if self.editor or self.modal or self.overlay:

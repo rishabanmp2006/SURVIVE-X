@@ -359,7 +359,11 @@ float calA0 = 0.0f, calA1 = 0.0f, calA2 = 0.0f;
 float calB0 = 0.0f, calB1 = 0.0f, calB2 = 0.0f;
 
 // Touch diagnostic counters
-uint32_t touchTotalSamples = 0;
+uint32_t touchTotalSamples = 0, touchMaxGapUs = 0;
+uint32_t touchStartUs = 0, touchDrawUs = 0, touchReleaseUs = 0;
+uint32_t touchDownSeq = 0, touchUpSeq = 0;
+bool touchDown = false;
+
 uint32_t touchDownCount = 0;
 uint32_t touchUpCount = 0;
 uint32_t touchShortTapCount = 0;
@@ -623,6 +627,8 @@ void processProtocolRecord(const char *buf) {
       tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
       animating=false;
     }
+    touchDown = false;
+    hasTouchCal = false;
     touchEnabled = doc["body"]["touch"] | false;
     controlsEnabled = doc["body"]["controls"] | false;
     joystickEnabled = doc["body"]["joy_enabled"].is<bool>() ? doc["body"]["joy_enabled"].as<bool>() : controlsEnabled;
@@ -753,6 +759,7 @@ void processProtocolRecord(const char *buf) {
     textPoolLen = 0;
     polyPoolCount = 0;
     for (unsigned i = 0; i < receivedChunks; ++i) {
+      pollTouch();
       JsonDocument ops;
       if (deserializeJson(ops, staged[i]) || !parseOp(ops.as<JsonArrayConst>())) {
         frameState = FRAME_IDLE;
@@ -778,6 +785,11 @@ void processProtocolRecord(const char *buf) {
     } else {
       tft.startWrite();
       for (unsigned i = 0; i < parsedCount; ++i) {
+        if (i && (i % 4)==0) {
+          tft.endWrite();
+          pollTouch();
+          tft.startWrite();
+        }
         drawParsedOp(parsedOps[i], tft, 0, false);
       }
       tft.endWrite();
@@ -1137,13 +1149,13 @@ String onMagTelemetry() {
 }
 
 String onTouchDiag() {
-  char buf[256];
-  snprintf(buf, sizeof(buf),
-           "{\"samples\":%lu,\"down\":%lu,\"up\":%lu,\"short\":%lu,\"z_min\":%d,\"z_max\":%d,\"x\":%d,\"y\":%d,\"z\":%d}",
-           (unsigned long)touchTotalSamples, (unsigned long)touchDownCount,
-           (unsigned long)touchUpCount, (unsigned long)touchShortTapCount,
-           touchZMin == 4095 ? 0 : touchZMin, touchZMax,
-           touchLastRaw[0], touchLastRaw[1], touchLastRaw[2]);
+  char buf[384];
+  snprintf(buf,sizeof(buf),
+    "{\"samples\":%lu,\"down\":%lu,\"up\":%lu,\"short\":%lu,\"z_min\":%d,\"z_max\":%d,\"x\":%d,\"y\":%d,\"z\":%d,"
+    "\"gap_us\":%lu,\"start_us\":%lu,\"draw_us\":%lu,\"release_us\":%lu,\"down_seq\":%lu,\"up_seq\":%lu,\"now_us\":%lu}",
+    touchTotalSamples,touchDownCount,touchUpCount,touchShortTapCount,touchZMin==4095?0:touchZMin,
+    touchZMax,touchLastRaw[0],touchLastRaw[1],touchLastRaw[2],touchMaxGapUs,touchStartUs,
+    touchDrawUs,touchReleaseUs,touchDownSeq,touchUpSeq,(uint32_t)micros());
   return String(buf);
 }
 
@@ -1269,108 +1281,73 @@ uint16_t touchAxis(uint8_t command) {
 #endif
 }
 
+// Keep the median only when at least two of three conversions agree.
+int stableAxis(uint8_t command) {
+  int a=touchAxis(command), b=touchAxis(command), c=touchAxis(command);
+  int middle=a+b+c-min(a,min(b,c))-max(a,max(b,c));
+  if (min(middle-min(a,min(b,c)),max(a,max(b,c))-middle)>48) return -1;
+  return middle;
+}
+
 void pollTouch() {
-  static uint32_t last = 0;
-  static int stable = 0, oldX = 0, oldY = 0;
-  static bool down = false;
-  static bool tapCandidate = false;
-  static int candX = 0, candY = 0;
-
-  uint32_t now = millis();
-  if (now - last < 10) return; // 100 Hz polling rate
-  last = now;
-
-  bool probe = atomic_get(&touchProbe) > 0;
-  if (!probe && !touchEnabled) {
-    down = false;
-    stable = 0;
-    tapCandidate = false;
-    return;
-  }
+  static uint32_t last=0, recent=0, lastMove=0, gestureFrame=0;
+  static int oldX=0, oldY=0, lastX=0, lastY=0, releases=0;
+  uint32_t now=micros();
+  bool probe=atomic_get(&touchProbe)>0;
+  if (!probe && !touchEnabled) { last=0; touchDown=false; return; }
+  uint32_t interval=(touchDown || now-recent<250000) ? 5000 : 6500;
+  if (last && now-last<interval) return;
+  if (last) touchMaxGapUs=max(touchMaxGapUs,now-last);
+  last=now;
   if (probe) atomic_dec(&touchProbe);
-
 #if !TOUCH_USE_SOFT_SPI
-  SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
+  SPI.beginTransaction(SPISettings(1000000,MSBFIRST,SPI_MODE0));
 #endif
-
-  digitalWrite(TOUCH_CS_PIN, LOW);
-  int z = touchAxis(0xb1);
-  int x = touchAxis(0xd1);
-  int y = touchAxis(0x90);
-  digitalWrite(TOUCH_CS_PIN, HIGH);
-
+  digitalWrite(TOUCH_CS_PIN,LOW);
+  int threshold=touchDown ? 45 : 70;
+  int z=touchAxis(0xb0), x=-1, y=-1;
+  bool contact=z>=threshold && z<4095;
+  if (contact) {
+    x=stableAxis(0xd1);
+    y=stableAxis(0x91);
+    int confirm=touchAxis(0xb0);
+    contact=confirm>=threshold && confirm<4095;
+  }
+  digitalWrite(TOUCH_CS_PIN,HIGH);
 #if !TOUCH_USE_SOFT_SPI
   SPI.endTransaction();
 #endif
-
-  // Pressure threshold with hysteresis: 70 to enter, 45 to sustain
-  int thresh = down ? 45 : 70;
-  bool pressed = (z >= thresh && z < 4095 && x > 0 && x < 4095 && y > 0 && y < 4095);
-
-  atomic_set(&touchSnapshot, pressed ? (1 << 24) | (x << 12) | y : 0);
-
   ++touchTotalSamples;
-  if (pressed) {
-    if (z < touchZMin) touchZMin = z;
-    if (z > touchZMax) touchZMax = z;
-    touchLastRaw[0] = x;
-    touchLastRaw[1] = y;
-    touchLastRaw[2] = z;
-  }
-
-  stable = pressed ? min(3, max(0, stable) + 1) : max(-3, min(0, stable) - 1);
-
-  const char *phase = nullptr;
-
-  if (!down) {
-    if (stable >= 2) {
-      down = true;
-      phase = "down";
-      tapCandidate = false;
-      ++touchDownCount;
-    } else if (pressed) {
-      tapCandidate = true;
-      candX = x;
-      candY = y;
-    } else if (tapCandidate && stable <= -1) {
-      // Short tap detected: contact lasted for 1 sample, then released
-      tapCandidate = false;
-      ++touchShortTapCount;
-      ++touchDownCount;
-      ++touchUpCount;
-      if (touchEnabled && guiActive && acknowledgedFrameId) {
-        Bridge.notify("sx_event", "touchraw", String(activeSession), acknowledgedFrameId,
-                      "down," + String(candX) + "," + String(candY), ++eventSeq);
-        Bridge.notify("sx_event", "touchraw", String(activeSession), acknowledgedFrameId,
-                      "up," + String(candX) + "," + String(candY), ++eventSeq);
+  bool valid=contact && x>0 && x<4095 && y>0 && y<4095;
+  atomic_set(&touchSnapshot,valid ? (1<<24)|(x<<12)|y : 0);
+  const char *phase=nullptr;
+  if (valid) {
+    recent=now; releases=0; lastX=x; lastY=y;
+    touchLastRaw[0]=x; touchLastRaw[1]=y; touchLastRaw[2]=z;
+    touchZMin=min(touchZMin,z); touchZMax=max(touchZMax,z);
+    if (!touchDown) {
+      touchDown=true; gestureFrame=acknowledgedFrameId; ++touchDownCount;
+      touchStartUs=now; touchDrawUs=0; phase="down";
+      if (touchEnabled && guiActive && gestureFrame && hasTouchCal) {
+        int sx=constrain(lround(calA0*x+calA1*y+calA2),0,319);
+        int sy=constrain(lround(calB0*x+calB1*y+calB2),0,239);
+        tft.drawCircle(sx,sy,3,0x2CF2);
+        touchDrawUs=micros();
       }
-      return;
-    }
-  } else {
-    // Currently down
-    if (stable <= -2) {
-      down = false;
-      phase = "up";
-      x = oldX;
-      y = oldY;
-      ++touchUpCount;
-    } else if (pressed && (abs(x - oldX) > 35 || abs(y - oldY) > 35)) {
-      phase = "move";
-    }
+    } else if (now-lastMove>=15000 && (abs(x-oldX)>18 || abs(y-oldY)>18)) phase="move";
+  } else if (touchDown && !contact && ++releases>=2) {
+    touchDown=false; touchReleaseUs=now; ++touchUpCount;
+    if (now-touchStartUs<30000) ++touchShortTapCount;
+    phase="up"; x=lastX; y=lastY;
   }
-
   if (phase) {
-    oldX = x;
-    oldY = y;
-    if (touchEnabled && guiActive && acknowledgedFrameId) {
-      Bridge.notify("sx_event", "touchraw", String(activeSession), acknowledgedFrameId,
-                    String(phase) + "," + String(x) + "," + String(y), ++eventSeq);
-    }
-    // Immediate local feedback ring
-    if (hasTouchCal && strcmp(phase, "down") == 0) {
-      int sx = constrain(lround(calA0 * x + calA1 * y + calA2), 0, 319);
-      int sy = constrain(lround(calB0 * x + calB1 * y + calB2), 0, 239);
-      tft.drawCircle(sx, sy, 3, 0x2CF2);
+    oldX=x; oldY=y; lastMove=now;
+    if (touchEnabled && guiActive && gestureFrame) {
+      uint32_t seq=++eventSeq;
+      if (phase[0]=='d') touchDownSeq=seq;
+      if (phase[0]=='u') touchUpSeq=seq;
+      Bridge.notify("sx_event","touchraw",String(activeSession),gestureFrame,
+                    String(phase)+","+String(x)+","+String(y),seq);
     }
   }
 }

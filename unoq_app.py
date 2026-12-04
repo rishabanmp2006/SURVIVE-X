@@ -40,6 +40,8 @@ def main():
     parser.add_argument('--navigation-only', action='store_true', help='Run without AI model or inference server')
     parser.add_argument('--terminal-diag', action='store_true', help='Run terminal diagnostic loop without graphical display bridge')
     parser.add_argument('--compass-diag', action='store_true', help='Run synchronized compass tracking diagnostic loop')
+    parser.add_argument('--touch-benchmark-full', action='store_true', help='Exercise repeated FULL commits during the touch benchmark')
+    parser.add_argument('--touch-benchmark', type=Path, metavar='TRACE', help='Append accepted GUI touch events for the physical tap benchmark')
     parser.add_argument('--ui-metrics', action='store_true', help='Print graphical runtime diagnostics every two seconds')
     parser.add_argument('--touch-test', action='store_true', help='Run interactive touch verification loop and exit')
     parser.add_argument('--touch-calibration', type=Path, help='Operator calibrated XPT2046 profile')
@@ -63,6 +65,8 @@ def main():
     add_options(parser)
     journey.add_options(parser)
     args=parser.parse_args()
+    if args.touch_benchmark_full and not args.touch_benchmark:
+        parser.error("--touch-benchmark-full requires --touch-benchmark TRACE")
     if args.touch_test:
         from arduino.router_bridge import Bridge
         from touch_calibration import run_touch_test
@@ -317,6 +321,15 @@ def main():
         joystick_enabled=joy_cal.profile.joystick_enabled,
         encoder_enabled=joy_cal.profile.encoder_enabled,
     )
+    trace = None
+    if args.touch_benchmark:
+        trace = args.touch_benchmark.open('a', buffering=1)
+        def log_touch(seq, phase, x, y, received, handled, activated, target):
+            trace.write(json.dumps(dict(seq=seq, phase=phase, x=x, y=y, received=received,
+                       handled=handled, activated=activated, target=target, frame_busy=bool(link.encoder.pending),
+                       frame_mode=link.trace_frame_mode,
+                       ai=ui.ai.status, session=link.encoder.session)) + '\n')
+        link.touch_trace = log_touch
     joy_pushed = False
     boot_pushed = False
     ai_tag = "AI:OFF" if args.navigation_only else "AI:ON-DEMAND"
@@ -325,7 +338,13 @@ def main():
     try:
         next_metrics = 0
         last_error = None
+        next_stress = 0
         while running and ui.running:
+            if (args.touch_benchmark_full and link.encoder and link.encoder.baseline and
+                    not link.encoder.pending and not link.sending and time.monotonic() >= next_stress):
+                link.encoder.baseline = None
+                link.dirty = True
+                next_stress = time.monotonic()+.25
             link.update(ui,ui.tick())
             if link.connected and not boot_pushed and not link.sending:
                 try:
@@ -367,11 +386,14 @@ def main():
                     boot_pushed = False
                 last_error = link.error
             active_loop = link.dirty or ui.ai.status in ('LOADING', 'GENERATING')
-            time.sleep(0.005 if active_loop else 0.01)
+            link.touch_wake.wait(0.005 if active_loop else 0.01)
+            link.touch_wake.clear()
     finally:
         if wireless_receiver: wireless_receiver.close()
         if reader: reader.close()
         link.close()
+        if trace:
+            trace.close()
         ui.close()
     return 0
 

@@ -100,7 +100,7 @@ def get_affine_coefficients(profile_or_points):
     if isinstance(profile_or_points, dict):
         if "affine" in profile_or_points:
             aff = profile_or_points["affine"]
-            if len(aff) == 6 and all(isinstance(v, (int, float)) for v in aff):
+            if len(aff) == 6 and all(type(v) in (int, float) and math.isfinite(v) for v in aff):
                 return [float(v) for v in aff]
         if "points" in profile_or_points:
             pts = profile_or_points["points"]
@@ -232,8 +232,7 @@ def main():
                     parts = tuple(map(int, raw.split(',')))
                     collected.append(parts)
                 else:
-                    if len(collected) < 5:
-                        collected.clear()
+                    collected.clear()
             if len(collected) < 8:
                 raise SystemExit(f"Calibration failed: No stable touch detected on target {name}")
             

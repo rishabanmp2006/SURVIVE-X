@@ -23,9 +23,14 @@ class BridgeLink:
         self.joystick_enabled = bool(joystick_enabled)
         self.encoder_enabled = bool(encoder_enabled)
         self.touch_points = touch_points
+        self.touch_layouts = {}
+        self.touch_trace = None
+        self.touch_wake = threading.Event()
+        self.trace_frame_mode = None
         if touch_points is not None:
-            from touch_calibration import transform
+            from touch_calibration import transform, get_affine_coefficients
             transform(touch_points, 0, 0)
+            self.touch_mapping = {"affine": get_affine_coefficients(touch_points)}
         self.sensor_only = sensor_only
         self.compass_lock = threading.Lock()
         self.latest_compass = None
@@ -82,7 +87,7 @@ class BridgeLink:
             if not match or max(int(match[2]),int(match[3]))>4095:
                 return False
             from touch_calibration import transform
-            x,y = transform(self.touch_points,int(match[2]),int(match[3]))
+            x,y = transform(self.touch_mapping,int(match[2]),int(match[3]))
             kind,action = 'touch',f'{match[1]},{x},{y}'
         max_action_len = 32 if kind in ('compass', 'resync') else 16
         if (kind not in ('ack', 'resync', 'action', 'touch', 'boot', 'compass') or not isinstance(session,str)
@@ -111,8 +116,12 @@ class BridgeLink:
             return True
         if kind == 'action' and not self.joystick_enabled and not self.encoder_enabled:
             return False
+        if kind == 'touch' and action.startswith('move,') and self.events.qsize() >= 32:
+            return False  # Preserve capacity for press/release and control acknowledgements.
         try:
             self.events.put_nowait(('event', kind, session, frame_id, action, seq, self.clock()))
+            if kind == "touch":
+                self.touch_wake.set()
             return True
         except queue.Full:
             # A dropped event makes the displayed baseline uncertain.
@@ -270,12 +279,10 @@ class BridgeLink:
         self.touch_frame = None
         self.encoder = IncrementalEncoder('sx-' + uuid.uuid4().hex[:16])
         self.encoder.touch_enabled = self.touch_points is not None
+        self.touch_layouts.clear()
+        self.gesture_layout = None
         if self.touch_points is not None:
-            from touch_calibration import get_affine_coefficients
-            try:
-                self.encoder.touch_affine = get_affine_coefficients(self.touch_points)
-            except Exception:
-                self.encoder.touch_affine = None
+            self.encoder.touch_affine = self.touch_mapping['affine']
         self.encoder.local_arrow = True
         self.actions = ActionReceiver()
         self.active = True
@@ -328,6 +335,8 @@ class BridgeLink:
             elif kind == 'failed':
                 self.connected = False
                 self.active = self.sending = False
+                if hasattr(getattr(app, "handheld", None), "targets"):
+                    app.handheld.press = app.handheld.del_press_start = None
                 self._clear_compass()
                 self.error = event[1]
             elif kind == 'sensor_ack':
@@ -406,10 +415,21 @@ class BridgeLink:
                     phase,x,y=action.split(',')
                     self.touch_seq=seq
                     pending_fid = self.encoder.pending[0] if self.encoder.pending else None
+                    known = self.touch_layouts.get(frame_id)
+                    layout = self._touch_layout(app) if self.touch_layouts else None
+                    if phase == 'down':
+                        self.gesture_layout = known if known is not None else layout
+                    if ((phase == 'down' and self.touch_layouts and known is None and frame_id not in (self.encoder.acknowledged, pending_fid)) or
+                            (known is not None and known != layout) or
+                            (getattr(self,'gesture_layout',None) is not None and self.gesture_layout != layout)):
+                        app.handheld.press = app.handheld.del_press_start = None
+                        self.touch_frame = None
+                        self.dropped_touches += 1
+                        continue
                     if phase=='down':
                         self.touch_frame=None
                         app.handheld.press=None
-                        if frame_id == self.encoder.acknowledged or (pending_fid is not None and frame_id == pending_fid):
+                        if known is not None or frame_id == self.encoder.acknowledged or (pending_fid is not None and frame_id == pending_fid):
                             self.touch_frame=frame_id
                     # Press feedback may already be in flight at release.
                     if (self.clock()-received > .5 or self.touch_frame is None or
@@ -424,7 +444,10 @@ class BridgeLink:
                             from app import HeadlessDisplayAdapter
                             self._layout_display = HeadlessDisplayAdapter()
                         app.render(self._layout_display)
-                    app.handheld.contact(phase,int(x),int(y),received)
+                    target = app.handheld.hit(int(x),int(y))[1] if self.touch_trace else None
+                    activated = app.handheld.contact(phase,int(x),int(y),received)
+                    if self.touch_trace:
+                        self.touch_trace(seq, phase, int(x), int(y), received, self.clock(), activated is True, target)
                     self.dirty=True
                     if phase=='up':
                         self.touch_frame=None
@@ -488,11 +511,27 @@ class BridgeLink:
             self._new_session()
         elif (self.dirty or (self.encoder.baseline and any(op[0]=='a' for op in self.encoder.baseline[1]) and now-self.last_send>=.4)) and self.confirmed and not self.encoder.pending:
             packets = self.encoder.frame(app,int(now*1000)&0xffffffff)
+            if (not packets and self.touch_layouts and self.encoder.acknowledged in self.touch_layouts
+                    and self._touch_layout(app) != self.touch_layouts[self.encoder.acknowledged]):
+                # Identical pixels can acquire different actions (e.g. revisiting a view).
+                self.encoder.baseline = None
+                packets = self.encoder.frame(app,int(now*1000)&0xffffffff)
             if packets:
+                if self.touch_trace:
+                    self.trace_frame_mode = json.loads(packets[0])["body"]["mode"]
+                if hasattr(getattr(app, "handheld", None), "targets"):
+                    self.touch_layouts[self.encoder.pending[0]] = self._touch_layout(app)
+                    if len(self.touch_layouts)>4:
+                        del self.touch_layouts[next(iter(self.touch_layouts))]
                 self._send(packets)
             self.dirty = False
         elif self.encoder.baseline and not self.encoder.pending and now-self.last_send>=0.4:
             self._send([self.encoder.ping(int(now*1000)&0xffffffff)])
+
+    @staticmethod
+    def _touch_layout(app):
+        handheld = app.handheld
+        return handheld.view_number, handheld.context(), tuple(handheld.targets)
 
     def get_magnetometer_telemetry(self):
         if not self.latest_telemetry:
