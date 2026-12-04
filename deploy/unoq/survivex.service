@@ -9,12 +9,18 @@ User=arduino
 Group=arduino
 WorkingDirectory=/home/arduino/survivex
 Environment="PYTHONUNBUFFERED=1"
-Environment="SURVIVEX_MODEL=/home/arduino/survivex/models/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+Environment="SURVIVEX_MODEL=/home/arduino/survivex/models/LFM2.5-1.2B-Instruct-Q4_K_M.gguf"
 Environment="SURVIVEX_LLAMA_SERVER=/home/arduino/survivex/bin/llama-server"
 Environment="SURVIVEX_GLOBAL_DB=/home/arduino/survivex/data/places_world.db"
+Environment="SURVIVEX_AI_THREADS=4"
+Environment="SURVIVEX_AI_BATCH_THREADS=4"
+Environment="SURVIVEX_AI_BATCH_SIZE=128"
+Environment="SURVIVEX_AI_UBATCH_SIZE=64"
+Environment="SURVIVEX_AI_CTX_SIZE=1024"
+Environment="SURVIVEX_AI_PARALLEL=1"
 
 ExecStart=/home/arduino/survivex/.venv/bin/python unoq_app.py \
-    --model /home/arduino/survivex/models/qwen2.5-0.5b-instruct-q4_k_m.gguf \
+    --model /home/arduino/survivex/models/LFM2.5-1.2B-Instruct-Q4_K_M.gguf \
     --llama-server /home/arduino/survivex/bin/llama-server \
     --database /home/arduino/survivex/data/places_bengaluru.db \
     --waypoints /home/arduino/survivex/data/waypoints.json \

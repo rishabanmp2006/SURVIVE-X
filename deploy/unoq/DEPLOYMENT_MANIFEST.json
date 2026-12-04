@@ -91,9 +91,9 @@
       "description": "Wireless phone GNSS hotspot bridge and orientation stream adapter"
     },
     {
-      "path": "models/Qwen3.5-0.8B-Q4_K_M.gguf",
+      "path": "models/LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
       "type": "gguf",
-      "description": "Qwen3.5-0.8B-Instruct 4-bit quantized survival reasoning language model"
+      "description": "LiquidAI LFM2.5-1.2B-Instruct Q4_K_M quantized offline survival language model"
     },
     {
       "path": "data/places_bengaluru.db",
@@ -108,13 +108,6 @@
       "sha256": "5e9c5f7baa7237c287a699b14d3a76e0884a19eb8fa6a056d67f56dac6d910e3",
       "size_bytes": 40960,
       "description": "Baseline fallback POI database"
-    },
-    {
-      "path": "models/qwen2.5-0.5b-instruct-q4_k_m.gguf",
-      "type": "gguf",
-      "size_bytes": 397838624,
-      "source_url": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
-      "description": "Quantized offline Small Language Model for survival Q&A"
     },
     {
       "path": "unoq_sketch/unoq_sketch.ino",

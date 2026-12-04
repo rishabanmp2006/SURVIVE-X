@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
 """
-SURVIVE-X — Qwen3.5-0.8B Minimal Offline Interactive Chatbot
-Hardware Target: Arduino UNO Q (2GB RAM, Quad Cortex-A53)
-Host: macOS Darwin arm64 (CPU-only, 4 threads, -ngl 0)
+SURVIVE-X — LFM2.5-1.2B-Instruct Offline Survival Assistant CLI
+Hardware Target: Arduino UNO Q (4GB RAM, Quad Kryo-V2 ARM64, CPU-only -ngl 0)
+Host fallback: macOS Darwin arm64
 
 Memory Architecture:
 - User-Only History (Default): Stops feeding AI-generated answers back into the model,
   eliminating autoregressive hallucination snowballing and cross-turn contamination.
 - Explicit Constraint Preservation: Retains user-declared negative and equipment
   constraints verbatim (e.g. 'no phone', 'no reception') without assumptions or summarization.
-- Short Neutral System Prompt: Reduces hyper-alarmist STOP/CRITICAL emergency templates.
-- Strict Context Budgeting: Guards against context overflow within the 1024-token budget.
-- Pure LLM Generation: NO RAG, NO retrieval, NO output substitutions, NO hardcoded answers.
-- Preserves /reset, /stats, /constraints, /quit, and legacy mode compatibility.
+- Compact Practical System Prompt: Minimizes prompt-eval latency within 1024-token budget.
+- Pure LLM Generation: NO RAG, NO retrieval, NO hybrid substitution.
 """
 
 import argparse
@@ -25,15 +23,17 @@ import time
 from collections import deque
 from pathlib import Path
 
-DEFAULT_MODEL_PATH = "/Users/kavya/SURVIVE-X-QWEN35-TEST/Qwen3.5-0.8B-Q4_K_M.gguf"
-DEFAULT_LLAMA_CLI = "/opt/homebrew/bin/llama-cli"
+DEFAULT_MODEL_PATH = os.environ.get(
+    "SURVIVEX_MODEL",
+    "/home/arduino/survivex/models/LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+)
+DEFAULT_LLAMA_CLI = os.environ.get("SURVIVEX_LLAMA_CLI", "/opt/homebrew/bin/llama-cli")
 
-# Practical, resourceful offline emergency survival system prompt (Stage 6.2.5)
+# Compact, practical, resourceful offline emergency survival system prompt (Stage 6.6.5.1)
 DEFAULT_SYSTEM_PROMPT = (
-    "You are SURVIVE-X, a practical and resourceful offline field assistant. "
-    "Lead with the safest immediate action. Use the resources the user actually has; "
-    "do not assume specialized gear. Offer feasible alternatives. "
-    "Name the critical danger and when to seek rescue if relevant."
+    "SURVIVE-X offline survival assistant: practical and resourceful. "
+    "Lead with safest step. Use available resources; do not assume specialized gear. "
+    "Give alternatives, key hazard, and when to seek rescue."
 )
 
 
@@ -64,7 +64,7 @@ def estimate_tokens(text: str) -> int:
     return max(1, int(len(text) / 3.5))
 
 
-def format_qwen_prompt(
+def format_chat_prompt(
     system_prompt: str,
     user_history: list[str],
     confirmed_constraints: list[str],
@@ -73,7 +73,7 @@ def format_qwen_prompt(
     legacy_history: list[dict[str, str]] = None,
 ) -> str:
     """
-    Formats the conversation prompt using standard Qwen ChatML template.
+    Formats the conversation prompt using ChatML template (LFM2.5-1.2B-Instruct).
 
     Modes:
     - 'user_only' (Default): Only latest 2-3 user inputs and confirmed constraints are passed.
@@ -101,10 +101,10 @@ def format_qwen_prompt(
     # Default: user_only mode
     user_sections = []
     if confirmed_constraints:
-        user_sections.append("Confirmed constraints:\n" + "\n".join(f"- {c}" for c in confirmed_constraints))
+        user_sections.append("Constraints:\n" + "\n".join(f"- {c}" for c in confirmed_constraints))
     if user_history:
-        user_sections.append("Previous user context:\n" + "\n".join(f"- {msg}" for msg in user_history))
-    user_sections.append(f"Current request:\n{user_input}")
+        user_sections.append("Prior context:\n" + "\n".join(f"- {msg}" for msg in user_history))
+    user_sections.append(f"Request:\n{user_input}")
 
     combined_content = "\n\n".join(user_sections)
     return (
@@ -112,6 +112,9 @@ def format_qwen_prompt(
         f"<|im_start|>user\n{combined_content}<|im_end|>\n"
         f"<|im_start|>assistant\n"
     )
+
+
+format_qwen_prompt = format_chat_prompt
 
 
 def run_inference(
@@ -222,7 +225,7 @@ def run_inference(
 
 def main():
     parser = argparse.ArgumentParser(description="SURVIVE-X Offline Emergency Assistant")
-    parser.add_argument("-m", "--model", default=DEFAULT_MODEL_PATH, help="Path to Qwen3.5-0.8B GGUF file")
+    parser.add_argument("-m", "--model", default=DEFAULT_MODEL_PATH, help="Path to LFM2.5-1.2B GGUF file")
     parser.add_argument("--llama-cli", default=DEFAULT_LLAMA_CLI, help="Path to llama-cli binary")
     parser.add_argument("-t", "--threads", type=int, default=4, help="CPU threads to use (default: 4)")
     parser.add_argument("-c", "--ctx-size", type=int, default=1024, help="Context size in tokens (default: 1024)")
@@ -253,7 +256,7 @@ def main():
 
     print("=" * 68)
     print(" SURVIVE-X — Offline Emergency Survival Assistant")
-    print(" Model: Qwen3.5-0.8B Q4_K_M | Engine: llama.cpp (CPU-Only)")
+    print(" Model: LFM2.5-1.2B-Instruct Q4_K_M | Engine: llama.cpp (CPU-Only)")
     print(f" Config: Mode={args.history_mode} | Threads={args.threads} | Context={args.ctx_size} | MaxTokens={args.max_tokens}")
     print(" Commands: /reset (clear history) | /constraints (list) | /stats | /quit")
     print("=" * 68)

@@ -50,14 +50,14 @@ def main():
     print(f"--- SURVIVE-X Asset Integrity Check ({base}) ---")
     failures = 0
 
-    # Check GGUF Models (Qwen3.5-0.8B primary, Qwen2.5-0.5B legacy fallback)
-    model_paths = [
-        base / "models" / "Qwen3.5-0.8B-Q4_K_M.gguf",
-        base / "Qwen3.5-0.8B-Q4_K_M.gguf",
-        Path("/Users/kavya/SURVIVE-X-QWEN35-TEST/Qwen3.5-0.8B-Q4_K_M.gguf"),
-        base / "models" / "qwen2.5-0.5b-instruct-q4_k_m.gguf",
-        base / "qwen2.5-0.5b-instruct-q4_k_m.gguf",
-    ]
+    # Check GGUF Models (LFM2.5-1.2B-Instruct primary, legacy paths optional)
+    env_model = os.environ.get("SURVIVEX_MODEL")
+    model_paths = [p for p in [
+        Path(env_model) if env_model else None,
+        base / "models" / "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+        base / "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+        TARGET_DIR / "models" / "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+    ] if p is not None]
     found_model = False
     for mp in model_paths:
         if mp.exists():

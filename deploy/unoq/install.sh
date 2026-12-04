@@ -38,14 +38,18 @@ if ! "$TARGET_DIR/.venv/bin/python" -c "import arduino.router_bridge" 2>/dev/nul
     "$TARGET_DIR/.venv/bin/pip" install arduino-router-bridge 2>/dev/null || true
 fi
 
-# 4. Copy unified systemd service unit
-echo "[4/6] Installing single-owner systemd service unit..."
+# 4. Copy unified systemd service unit without overwriting existing physical service config
+echo "[4/6] Checking single-owner systemd service unit..."
 if [ "$(id -u)" -eq 0 ]; then
-    cp "$TARGET_DIR/deploy/unoq/survivex.service" /etc/systemd/system/
-    rm -f /etc/systemd/system/survivex-gnss.service 2>/dev/null || true
-    systemctl daemon-reload
-    systemctl enable survivex.service
-    echo "Systemd service enabled."
+    if [ ! -f /etc/systemd/system/survivex.service ] || [ "${OVERWRITE_SYSTEMD:-0}" = "1" ]; then
+        cp "$TARGET_DIR/deploy/unoq/survivex.service" /etc/systemd/system/
+        rm -f /etc/systemd/system/survivex-gnss.service 2>/dev/null || true
+        systemctl daemon-reload
+        systemctl enable survivex.service
+        echo "Systemd service installed and enabled."
+    else
+        echo "Preserving existing /etc/systemd/system/survivex.service (set OVERWRITE_SYSTEMD=1 to replace)."
+    fi
 else
     echo "Notice: Non-root user. Run 'sudo cp deploy/unoq/survivex.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable survivex.service' to register service."
 fi

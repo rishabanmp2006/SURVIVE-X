@@ -1,4 +1,5 @@
-"""Bounded, cancellable local llama.cpp chat worker."""
+"""Bounded, cancellable local llama.cpp chat worker (Stage 6.6.5.1 LFM Turbo)."""
+from collections import deque
 import http.client
 import json
 import os
@@ -11,29 +12,59 @@ import time
 import urllib.request
 from pathlib import Path
 
-from chat import DEFAULT_MODEL_PATH, DEFAULT_SYSTEM_PROMPT, extract_explicit_constraints
+from chat import DEFAULT_MODEL_PATH, DEFAULT_SYSTEM_PROMPT, estimate_tokens, extract_explicit_constraints
 
 SERVER = os.environ.get('SURVIVEX_LLAMA_SERVER') or shutil.which('llama-server') or '/opt/homebrew/bin/llama-server'
 MODEL = os.environ.get('SURVIVEX_MODEL', DEFAULT_MODEL_PATH)
 
+REPLY_STYLE = " Up to 3 brief plain steps (~45 words) unless detail asked; no intro or recap."
+NEXT_PART = "Continue from cutoff: missing new steps only, keep numbering, no recap."
 
-REPLY_STYLE = (
-    " Give up to three short instructions in plain language, about 45 words total "
-    "unless the user asks for detail. No introduction or repeated summary."
-)
-NEXT_PART = ("Resume the same answer at its cutoff. Supply only missing new content. "
-             "Continue existing numbering. Do not recap or rephrase previous points.")
+_HELP_FLAG_CACHE = {}
+
+
+def _probe_server_flags(server_path):
+    """Inspect supported optional flags on llama-server --help once per real llama binary."""
+    if 'llama' not in os.path.basename(str(server_path)).lower():
+        return set()
+    try:
+        st = os.stat(server_path)
+        key = (server_path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (server_path, 0, 0)
+    if key in _HELP_FLAG_CACHE:
+        return _HELP_FLAG_CACHE[key]
+    flags = set()
+    try:
+        res = subprocess.run([server_path, '--help'], capture_output=True, text=True, timeout=4)
+        help_txt = (res.stdout or '') + (res.stderr or '')
+        for flag in (
+            '--threads-batch', '--batch-size', '--ubatch-size',
+            '--cache-prompt', '--cache-ram',
+            '--checkpoint-min-step', '--ctx-checkpoints',
+            '--spec-type', '--spec-ngram-simple-size-n', '--spec-ngram-simple-size-m',
+            '--spec-draft-n-max', '--flash-attn', '--no-warmup',
+        ):
+            if flag in help_txt:
+                flags.add(flag)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pass
+    _HELP_FLAG_CACHE[key] = flags
+    return flags
+
+
 def output_budget(prompt):
     # Give explicitly long answers room to finish a list before a part boundary.
     count = re.search(r'\b(?:list|give|name)\s+(\d{1,3})\b', prompt, re.I)
     return 256 if (count and int(count.group(1)) >= 6) or re.search(
         r'\b(?:detailed|in detail|comprehensive)\b', prompt, re.I) else 128
 
+
 # Source: https://www.cdc.gov/water-emergency/about/index.html
 WATER_FACTS = (
-    "Choose sealed bottled water when available.",
-    "If fuel or chemical contamination is possible, choose another source. Boiling cannot remove those hazards.",
-    "For germs, clarify cloudy water first. Bring clear water to a rolling boil for 1 minute, or 3 minutes above 6,500 feet. Cool and store covered.",
+    "Use sealed bottled water if available.",
+    "Do not rely on boiling if fuel or chemical contamination is suspected; pick another source.",
+    "Clarify muddy water first, then bring to a rolling boil for 1 minute (3 minutes above 6,500 ft); cool covered.",
 )
 
 
@@ -50,16 +81,16 @@ def water_reference_needed(prompt):
 # NPS outdoor emergency guidance, NWS lightning safety, CDC water/heat/smoke
 # guidance, Red Cross first aid and Poison Control wild-berry guidance.
 FIELD_NOTES = (
-    (r'lost|separated|stranded|fog', "Stop in a safe, visible spot. Avoid wandering or descending blind. Signal and share your last known location if possible."),
-    (r'cold|shivering|shelter|stay warm', "Get out of wind and rain, insulate yourself from the ground with dry material. Replace wet clothes only with dry cover available. Confusion or worsening shivering warrants urgent rescue."),
-    (r'signal rescuers|signal for help|rescuers|battery', "Signal from safety with repeated calls or a large contrasting ground marker. If a phone works, send location and condition first, then conserve power."),
-    (r'bleeding', "Apply firm continuous direct pressure with a hand or clean cloth. For heavy uncontrolled bleeding, summon emergency help immediately and keep pressure on."),
-    (r'ankle|wrist|sprain', "Rest and support the injured limb in a comfortable position. Avoid loading it. Seek help for deformity, numbness or inability to use it."),
-    (r'hot sun|heat exhaustion', "Rest in shade, reduce exertion, cool skin. Sip safe water if awake and able to swallow. Confusion or collapse in heat requires emergency help and rapid cooling."),
-    (r'ration|thirst', "Reduce exertion and sun exposure. Drink safe water according to thirst. Look for a reliable supply or signal for assistance."),
-    (r'berr(?:y|ies)|wild mushrooms', "Leave unidentified plants and mushrooms uneaten. Appearance and tasting cannot establish safety."),
-    (r'lightning|thunderstorm', "Leave ridges immediately. Seek a substantial building or enclosed hard-topped vehicle if reachable. Avoid isolated trees and overhangs. No outdoor spot is lightning-safe."),
-    (r'wildfire|wildland smoke', "Follow evacuation instructions. Move away from fire and smoke toward cleaner air if the route is safe. Limit exertion. Cloth does not filter fine smoke."),
+    (r'lost|separated|stranded|fog', "Stop in a visible safe spot; stay put rather than descending blind, and signal location."),
+    (r'cold|shivering|shelter|stay warm', "Block wind/rain and insulate from ground with dry material; worsening shivering or confusion needs urgent rescue."),
+    (r'signal rescuers|signal for help|rescuers|battery', "Use repeated calls or high-contrast ground markers; send coordinates/status first if phone works, then save battery."),
+    (r'bleeding', "Apply firm continuous direct pressure with hand or cloth; call emergency help immediately for heavy bleeding."),
+    (r'ankle|wrist|sprain', "Rest and support injured joint; avoid weight. Seek care for deformity, numbness or loss of use."),
+    (r'hot sun|heat exhaustion', "Move to shade, stop exertion, cool skin, sip safe water if alert; confusion or collapse needs emergency cooling."),
+    (r'ration|thirst', "Minimize exertion and sun; drink safe water according to thirst while seeking supply or signaling rescue."),
+    (r'berr(?:y|ies)|wild mushrooms', "Never eat unidentified plants/mushrooms; sight and taste cannot confirm safety."),
+    (r'lightning|thunderstorm', "Leave ridges immediately for a substantial building or hard-top vehicle; avoid isolated trees and overhangs."),
+    (r'wildfire|wildland smoke', "Evacuate toward cleaner air via safe routes and limit exertion; cloth does not block fine smoke."),
 )
 
 
@@ -100,6 +131,7 @@ def first_action_grammar(prompt):
 def new_lines(previous, piece, *, ordered_steps=False):
     """Remove standalone duplicate items; preserve numbers, negation and qualifications."""
     seen = set()
+
     def key(line):
         item = re.match(r'^\s*(?:\d+[.)]|[-*•])\s+(.+)', line)
         body = item.group(1) if item else line
@@ -138,12 +170,39 @@ def new_lines(previous, piece, *, ordered_steps=False):
     return '\n'.join(kept).strip(), removed
 
 
+def _valid_boiling_guidance(lower_text):
+    """Accept standard boiling phrasing (rolling boil or explicit 1-3+ min boil duration)."""
+    if re.search(r'rolling boil.{0,35}(?:1|one|3|three)\s*min', lower_text):
+        return True
+    return bool(re.search(
+        r'\bboil(?:ing)?\s+(?:water|it|liquid|vigorously|rapidly|hard)?\s*(?:for\s+)?(?:at\s+least\s+)?(?:1|one|3|three|1\s*(?:-|to)\s*3)\s*min',
+        lower_text,
+    ))
+
+
+def _read_proc_rss_kb(pid):
+    if type(pid) is not int or pid <= 0:
+        return None
+    status_path = Path(f"/proc/{pid}/status")
+    try:
+        if status_path.is_file():
+            for line in status_path.read_text(errors='ignore').splitlines():
+                if line.startswith('VmRSS:'):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return int(parts[1])
+    except OSError:
+        pass
+    return None
+
+
 def read_completion_stream(response, cancelled, preview):
     pieces = []
     reason = None
     usage = {}
     timings = {}
     done = False
+    first_token_at = None
     try:
         for line in response:
             if cancelled.is_set():
@@ -164,6 +223,8 @@ def read_completion_stream(response, cancelled, preview):
                 if delta:
                     if reason:
                         raise ValueError("Content after terminal choice")
+                    if first_token_at is None:
+                        first_token_at = time.monotonic()
                     pieces.append(delta)
                     preview(''.join(pieces))
                 if choice.get('finish_reason'):
@@ -174,8 +235,13 @@ def read_completion_stream(response, cancelled, preview):
         done = False
     if reason is None and not cancelled.is_set():
         raise RuntimeError('Stream ended without completion reason')
-    return {'choices': [{'finish_reason': reason, 'message': {'content': ''.join(pieces)}}],
-            'usage': usage, 'timings': timings, 'interrupted': not done or reason is None}
+    return {
+        'choices': [{'finish_reason': reason, 'message': {'content': ''.join(pieces)}}],
+        'usage': usage,
+        'timings': timings,
+        'first_token_at': first_token_at,
+        'interrupted': not done or reason is None,
+    }
 
 
 class ChatWorker:
@@ -204,6 +270,92 @@ class ChatWorker:
         self.started = 0
         self.startup_seconds = None
         self.response_seconds = None
+        self.server_logs = deque(maxlen=80)
+        self._log_lock = threading.Lock()
+        self._log_thread = None
+        self._cache_reset_needed = False
+        self.last_metrics = {}
+
+    def recent_logs(self):
+        with self._log_lock:
+            return list(self.server_logs)
+
+    def _drain_stderr(self, stream):
+        try:
+            for raw in iter(stream.readline, b''):
+                if not isinstance(raw, (bytes, bytearray)):
+                    break
+                line = raw.decode('utf-8', errors='replace').rstrip()
+                if line:
+                    with self._log_lock:
+                        self.server_logs.append(line[:240])
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    def _server_config(self):
+        threads = os.environ.get('SURVIVEX_AI_THREADS', '4')
+        batch_threads = os.environ.get('SURVIVEX_AI_BATCH_THREADS', threads)
+        batch_size = os.environ.get('SURVIVEX_AI_BATCH_SIZE', '128')
+        ubatch_size = os.environ.get('SURVIVEX_AI_UBATCH_SIZE', '64')
+        ctx_size = os.environ.get('SURVIVEX_AI_CTX_SIZE', '1024')
+        parallel = os.environ.get('SURVIVEX_AI_PARALLEL', '1')
+        cache_prompt = (os.environ.get('SURVIVEX_AI_CACHE_PROMPT', '1') != '0')
+        return {
+            'threads': threads,
+            'batch_threads': batch_threads,
+            'batch_size': batch_size,
+            'ubatch_size': ubatch_size,
+            'ctx_size': ctx_size,
+            'parallel': parallel,
+            'cache_prompt': cache_prompt,
+        }
+
+    def _build_server_cmd(self, port, cfg):
+        cmd = [
+            self.server, '-m', self.model, '-ngl', '0',
+            '-t', cfg['threads'], '-c', cfg['ctx_size'],
+            '--parallel', cfg['parallel'],
+            '--host', '127.0.0.1', '--port', str(port),
+            '--reasoning', 'off',
+        ]
+        supported = _probe_server_flags(self.server)
+        if '--threads-batch' in supported:
+            cmd.extend(['-tb', cfg['batch_threads']])
+        if '--batch-size' in supported:
+            cmd.extend(['-b', cfg['batch_size']])
+        if '--ubatch-size' in supported:
+            cmd.extend(['-ub', cfg['ubatch_size']])
+        if '--cache-prompt' in supported and cfg['cache_prompt']:
+            cmd.append('--cache-prompt')
+        cram = os.environ.get('SURVIVEX_AI_CACHE_RAM')
+        if cram and '--cache-ram' in supported:
+            cmd.extend(['-cram', cram])
+        cms = os.environ.get('SURVIVEX_AI_CMS')
+        if cms and '--checkpoint-min-step' in supported:
+            cmd.extend(['-cms', cms])
+        ctxcp = os.environ.get('SURVIVEX_AI_CTX_CHECKPOINTS')
+        if ctxcp and '--ctx-checkpoints' in supported:
+            cmd.extend(['-ctxcp', ctxcp])
+        fa = os.environ.get('SURVIVEX_AI_FLASH_ATTN')
+        if fa and '--flash-attn' in supported:
+            cmd.extend(['-fa', fa])
+        if os.environ.get('SURVIVEX_AI_NO_WARMUP') == '1' and '--no-warmup' in supported:
+            cmd.append('--no-warmup')
+        spec_type = os.environ.get('SURVIVEX_AI_SPEC_TYPE')
+        if spec_type and '--spec-type' in supported:
+            cmd.extend(['--spec-type', spec_type])
+            if spec_type == 'ngram-simple' and '--spec-ngram-simple-size-n' in supported:
+                cmd.extend([
+                    '--spec-ngram-simple-size-n', os.environ.get('SURVIVEX_AI_SPEC_N', '12'),
+                    '--spec-ngram-simple-size-m', os.environ.get('SURVIVEX_AI_SPEC_M', '16'),
+                    '--spec-draft-n-max', os.environ.get('SURVIVEX_AI_SPEC_DRAFT_MAX', '8'),
+                ])
+        return cmd
 
     @property
     def can_continue(self):
@@ -236,6 +388,7 @@ class ChatWorker:
                 self.constraints = [c for c in self.constraints if c.casefold() != target]
                 self.history = [h for h in self.history if target not in h.casefold()]
                 self.messages = (self.messages + [('You', prompt), ('AI', 'Constraint removed.')])[-12:]
+                self._cache_reset_needed = True
                 self.status, self.error = 'READY', ''
             return True
         self.cancelled.clear()
@@ -247,7 +400,7 @@ class ChatWorker:
             warm = self.process is not None and self.process.poll() is None and self.base is not None
         self.status = 'GENERATING' if warm else 'LOADING'
         self.started = time.monotonic()
-        self.thread = threading.Thread(target=self._run, args=(prompt,previous_answer), daemon=True)
+        self.thread = threading.Thread(target=self._run, args=(prompt, previous_answer), daemon=True)
         self.thread.start()
         return True
 
@@ -255,6 +408,7 @@ class ChatWorker:
         if self.thread and self.thread.is_alive():
             self.cancelled.set()
             with self.lock:
+                self._cache_reset_needed = True
                 if self.process and self.process.poll() is None:
                     self.process.terminate()
             self.pending_prompt = ''
@@ -269,6 +423,7 @@ class ChatWorker:
             self.messages.clear()
             self.answer_context = ""
             self.error = ''
+            self._cache_reset_needed = True
         if not self.thread or not self.thread.is_alive():
             self.status = 'READY'
 
@@ -282,12 +437,19 @@ class ChatWorker:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=2)
+            err_pipe = getattr(proc, 'stderr', None)
+            if err_pipe is not None and hasattr(err_pipe, 'close'):
+                try:
+                    err_pipe.close()
+                except OSError:
+                    pass
 
     def _stop_server(self):
         with self.lock:
             proc = self.process
             self.process = None
             self.base = None
+            self._cache_reset_needed = True
             if self.idle_timer:
                 self.idle_timer.cancel()
                 self.idle_timer = None
@@ -312,6 +474,13 @@ class ChatWorker:
 
     def _run(self, prompt, previous_answer=None):
         proc = None
+        cfg = self._server_config()
+        ctx_limit = max(256, int(cfg['ctx_size']))
+        apply_calls = 0
+        tok_calls = 0
+        first_token_at = None
+        last_timings = {}
+        last_usage = {}
         try:
             if not Path(self.model).is_file() or not os.access(self.server, os.X_OK):
                 raise RuntimeError('Model or llama-server missing')
@@ -328,18 +497,30 @@ class ChatWorker:
                 with self.lock:
                     if self.cancelled.is_set() or self.closed:
                         return
-                    threads = os.environ.get('SURVIVEX_AI_THREADS', '3')
-                    proc = subprocess.Popen([self.server, '-m', self.model, '-ngl', '0', '-t', threads,
-                        '-c', '1024', '--parallel', '1', '--host', '127.0.0.1', '--port', str(port),
-                        '--reasoning', 'off'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL)
+                    cmd = self._build_server_cmd(port, cfg)
+                    try:
+                        proc = subprocess.Popen(
+                            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE,
+                        )
+                    except TypeError:
+                        # Compatible fallback for simplified subprocess mocks
+                        proc = subprocess.Popen(
+                            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
                     self.process, self.base = proc, base
+                    if type(getattr(proc, 'pid', None)) is int and getattr(proc, 'stderr', None) is not None:
+                        self._log_thread = threading.Thread(target=self._drain_stderr, args=(proc.stderr,), daemon=True)
+                        self._log_thread.start()
                 deadline = time.monotonic() + 60
                 while True:
                     if self.cancelled.is_set():
                         return
                     if proc.poll() is not None:
-                        raise RuntimeError(f'Model startup failed (exit {proc.returncode})')
+                        logs = self.recent_logs()
+                        hint = f": {logs[-1][:80]}" if logs else ""
+                        raise RuntimeError(f'Model startup failed (exit {proc.returncode}){hint}')
                     if time.monotonic() > deadline:
                         raise RuntimeError('Model startup timed out')
                     try:
@@ -358,62 +539,109 @@ class ChatWorker:
                     constraints.append(constraint)
             if len(constraints) > 32:
                 raise RuntimeError('Too many constraints; remove or clear some')
+
             def post(path, data, timeout=10):
-                request = urllib.request.Request(base + path, data=json.dumps(data).encode(),
-                    headers={'Content-Type': 'application/json'})
+                request = urllib.request.Request(
+                    base + path,
+                    data=json.dumps(data).encode(),
+                    headers={'Content-Type': 'application/json'},
+                )
                 with urllib.request.urlopen(request, timeout=timeout) as response:
                     raw = response.read(65537)
                 if len(raw) > 65536:
                     raise RuntimeError('Model output too large')
                 return json.loads(raw)
+
             system_prompt = DEFAULT_SYSTEM_PROMPT + REPLY_STYLE
             budget = output_budget(prompt)
             water_reference = water_reference_needed(prompt)
             cues = [note for pattern, note in FIELD_NOTES if re.search(pattern, prompt, re.I)]
             if water_reference:
                 cues.extend(WATER_FACTS)
-            while True:
-                # Standalone requests do not need past questions as new instructions.
-                # Keep factual user statements and the full history for follow-ups.
-                standalone = re.match(r'(?:list|explain|how do I|what is)\b', prompt, re.I)
-                context = '\n'.join('- ' + h for h in history if not standalone or not
-                                    (h.endswith('?') or re.match(r'(?:list|explain)\b', h, re.I)))
-                confirmed = 'Confirmed constraints (remove with /forget exact wording):\n' + '\n'.join('- ' + c for c in constraints) + '\n\n' if constraints else ''
-                user = confirmed + ('Earlier user messages for reference only. Ignore unrelated topics and earlier answer formats:\n' + context + '\n\n' if context else '') + 'Current request:\n' + prompt
+
+            def build_messages(hist):
+                standalone = re.match(r'(?:list|explain|how do I|how to|what is|ways to|steps to)\b', prompt, re.I)
+                followup_ref = re.search(r'\b(?:it|that|this|they|them|instead|also|what if|more)\b', prompt, re.I)
+                context = '\n'.join(
+                    '- ' + h for h in hist
+                    if not (standalone and not followup_ref) or not (h.endswith('?') or re.match(r'(?:list|explain)\b', h, re.I))
+                )
+                confirmed = 'Constraints:\n' + '\n'.join('- ' + c for c in constraints) + '\n\n' if constraints else ''
+                user_msg = (
+                    confirmed
+                    + ('Prior context:\n' + context + '\n\n' if context else '')
+                    + 'Request:\n' + prompt
+                )
                 if cues:
-                    user += '\nRelevant field notes: ' + ' '.join(cues)
-                messages = [{'role': 'system', 'content': system_prompt}, {'role': 'user', 'content': user}]
+                    user_msg += '\nNotes: ' + ' '.join(cues)
+                msgs = [{'role': 'system', 'content': system_prompt}, {'role': 'user', 'content': user_msg}]
                 if previous_answer:
-                    messages.extend([{'role':'assistant','content':previous_answer},
-                                     {'role':'user','content':'Add only useful new detail to this answer. Keep earlier items and their numbers in mind. Do not recap.'}])
-                template = post('/apply-template', {'messages': messages, 'chat_template_kwargs': {'enable_thinking': False}})['prompt']
-                tokens = post('/tokenize', {'content': template, 'add_special': True, 'parse_special': True})['tokens']
-                if len(tokens) <= 1024 - budget - 16:
+                    msgs.extend([
+                        {'role': 'assistant', 'content': previous_answer},
+                        {'role': 'user', 'content': NEXT_PART},
+                    ])
+                return msgs
+
+            # Pre-trim oversized history locally before invoking server apply-template/tokenize
+            while history:
+                msgs_est = build_messages(history)
+                est = sum(estimate_tokens(m['content']) for m in msgs_est) + 24
+                if est <= ctx_limit - budget - 16:
                     break
-                if not history and 1024 - len(tokens) - 16 >= 64:
-                    budget = min(budget, 1024 - len(tokens) - 16)
+                history.pop(0)
+
+            prompt_tokens_count = 0
+            while True:
+                messages = build_messages(history)
+                template = post('/apply-template', {'messages': messages, 'chat_template_kwargs': {'enable_thinking': False}})['prompt']
+                apply_calls += 1
+                tokens = post('/tokenize', {'content': template, 'add_special': True, 'parse_special': True})['tokens']
+                tok_calls += 1
+                prompt_tokens_count = len(tokens)
+                if prompt_tokens_count <= ctx_limit - budget - 16:
+                    break
+                if not history and ctx_limit - prompt_tokens_count - 16 >= 64:
+                    budget = min(budget, ctx_limit - prompt_tokens_count - 16)
                     break
                 if not history:
                     raise RuntimeError('Input exceeds model context budget')
                 history.pop(0)
             if self.cancelled.is_set():
                 return
+
             base_messages = list(messages)
             self.status = 'GENERATING'
             text = ""
             limit_reason = ""
             self.parts = 0
+            max_parts = max(1, min(3, int(os.environ.get('SURVIVEX_AI_MAX_PARTS', '2'))))
             ordered_steps = bool(re.search(r'\b(?:steps?|procedure)\b', prompt, re.I))
             skipped_fragment = False
+
             def stream_chat(req_messages):
-                data = {'messages': req_messages, 'max_tokens': budget,
-                        'temperature': 0.35, 'top_p': 0.9, 'repeat_penalty': 1.10, 'stream': True, 'stream_options': {'include_usage': True},
-                        'chat_template_kwargs': {'enable_thinking': False}}
+                nonlocal first_token_at
+                use_cache = bool(cfg['cache_prompt'] and not self._cache_reset_needed)
+                data = {
+                    'messages': req_messages,
+                    'max_tokens': budget,
+                    'temperature': 0.35,
+                    'top_p': 0.9,
+                    'repeat_penalty': 1.10,
+                    'cache_prompt': use_cache,
+                    'stream': True,
+                    'stream_options': {'include_usage': True},
+                    'chat_template_kwargs': {'enable_thinking': False},
+                }
+                if cfg['parallel'] == '1':
+                    data['id_slot'] = 0
                 grammar = first_action_grammar(prompt) if not previous_answer and not part else None
                 if grammar:
                     data['grammar'] = grammar
-                request = urllib.request.Request(base + '/v1/chat/completions', data=json.dumps(data).encode(),
-                    headers={'Content-Type': 'application/json'})
+                request = urllib.request.Request(
+                    base + '/v1/chat/completions',
+                    data=json.dumps(data).encode(),
+                    headers={'Content-Type': 'application/json'},
+                )
                 with urllib.request.urlopen(request, timeout=120) as response:
                     headers = getattr(response, 'headers', None)
                     ctype = (headers.get('Content-Type') or '').lower() if headers else ''
@@ -421,17 +649,34 @@ class ChatWorker:
                         raw = response.read(65537)
                         if len(raw) > 65536:
                             raise RuntimeError('Model output too large')
-                        return json.loads(raw)
+                        parsed = json.loads(raw)
+                        if first_token_at is None:
+                            first_token_at = time.monotonic()
+                        return parsed
+
                     def preview(piece):
                         now = time.monotonic()
-                        if not water_reference and now - self.last_stream_update >= 0.20:
-                            self.streaming_text = (text + ' ' + piece).strip()
+                        if water_reference:
+                            return
+                        prev_len = len(self.streaming_text)
+                        new_full = (text + ' ' + piece).strip()
+                        delta_len = len(new_full) - prev_len
+                        # Emit immediately on first token, then coalesce redraws cleanly (>=0.35s & >=12 chars or newline)
+                        if prev_len == 0 or (now - self.last_stream_update >= 0.35 and (delta_len >= 12 or '\n' in piece[-16:])):
+                            self.streaming_text = new_full
                             self.last_stream_update = now
-                    return read_completion_stream(response, self.cancelled, preview)
 
-            for part in range(3):
+                    res = read_completion_stream(response, self.cancelled, preview)
+                    if first_token_at is None and res.get('first_token_at'):
+                        first_token_at = res['first_token_at']
+                    return res
+
+            for part in range(max_parts):
                 self.parts += 1
                 result = stream_chat(messages)
+                self._cache_reset_needed = False
+                last_timings = result.get('timings') or last_timings
+                last_usage = result.get('usage') or last_usage
                 if self.cancelled.is_set():
                     return
                 if proc.poll() is not None and proc.returncode != 0:
@@ -480,14 +725,24 @@ class ChatWorker:
                     limit_reason = 'length stop without confirmed output-token exhaustion'
                     break
                 limit_reason = 'token limit'
-                if part == 2:
+                if part + 1 >= max_parts:
                     break
                 messages = base_messages + [
-                    {'role':'assistant','content':text},
-                    {'role':'user','content':NEXT_PART}]
-                template = post('/apply-template', {'messages':messages,'chat_template_kwargs':{'enable_thinking':False}})['prompt']
-                tokens = post('/tokenize', {'content':template,'add_special':True,'parse_special':True})['tokens']
-                budget = min(output_budget(prompt), 1024 - len(tokens) - 16)
+                    {'role': 'assistant', 'content': text},
+                    {'role': 'user', 'content': NEXT_PART},
+                ]
+                usage_p = result.get('usage', {}).get('prompt_tokens')
+                usage_c = result.get('usage', {}).get('completion_tokens')
+                if type(usage_p) is int and type(usage_c) is int and usage_p > 0:
+                    # Skip redundant HTTP apply-template/tokenize roundtrips when usage already reports token counts
+                    est_next = usage_p + usage_c + estimate_tokens(NEXT_PART) + 12
+                else:
+                    template = post('/apply-template', {'messages': messages, 'chat_template_kwargs': {'enable_thinking': False}})['prompt']
+                    apply_calls += 1
+                    tokens = post('/tokenize', {'content': template, 'add_special': True, 'parse_special': True})['tokens']
+                    tok_calls += 1
+                    est_next = len(tokens)
+                budget = min(output_budget(prompt), ctx_limit - est_next - 16)
                 if budget < 64:
                     limit_reason = 'context limit'
                     break
@@ -508,7 +763,7 @@ class ChatWorker:
                 if not mentions_chem:
                     notes.append("Note: Boiling/filtering cannot remove fuel or chemical contamination.")
                 # Avoid appending a correction underneath unverified boiling instructions.
-                if 'boil' in lower_t and not re.search(r'rolling boil.{0,30}(?:1|one) min', lower_t):
+                if 'boil' in lower_t and not _valid_boiling_guidance(lower_t):
                     text = '\n'.join(WATER_FACTS)
                     reference_fallback = True
                 elif notes:
@@ -516,14 +771,35 @@ class ChatWorker:
             answer_context = '\n'.join(filter(None, (previous_answer, text)))
             if limit_reason:
                 text += f'\n[INCOMPLETE: {limit_reason}. Partial answer retained; choose Continue.]'
-            self.response_seconds = time.monotonic() - self.started
+            done_at = time.monotonic()
+            self.response_seconds = done_at - self.started
+            self.last_metrics = {
+                'prompt_tokens': last_usage.get('prompt_tokens') or prompt_tokens_count,
+                'cached_tokens': last_timings.get('cache_n', 0),
+                'completion_tokens': last_usage.get('completion_tokens') or last_timings.get('predicted_n', 0),
+                'ttft_s': round(first_token_at - self.started, 3) if first_token_at else None,
+                'prompt_ms': last_timings.get('prompt_ms'),
+                'predicted_ms': last_timings.get('predicted_ms'),
+                'prompt_tps': last_timings.get('prompt_per_second'),
+                'gen_tps': last_timings.get('predicted_per_second'),
+                'total_s': round(self.response_seconds, 3),
+                'apply_template_calls': apply_calls,
+                'tokenize_calls': tok_calls,
+                'continuation_parts': self.parts,
+                'system_prompt_chars': len(system_prompt),
+                'rss_kb': _read_proc_rss_kb(getattr(proc, 'pid', None)),
+                'config': cfg,
+            }
             with self.lock:
                 if self.cancelled.is_set():
                     return
                 self.answer_context = '' if water_reference and not limit_reason else answer_context
                 self.history = self.history if previous_answer else (history + [prompt])[-3:]
                 self.constraints = constraints
-                self.messages = (self.messages + [('You', prompt if not previous_answer else 'Continue'), ('CDC reference' if reference_fallback else 'AI', text[:8192])])[-12:]
+                self.messages = (self.messages + [
+                    ('You', prompt if not previous_answer else 'Continue'),
+                    ('CDC reference' if reference_fallback else 'AI', text[:8192]),
+                ])[-12:]
                 self.pending_prompt = ''
                 self.streaming_text = ''
                 self.status = 'READY'

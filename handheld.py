@@ -1099,12 +1099,13 @@ class Handheld:
                             line(ly, visible[k][2], color=visible[k][3], x=bx + 10, width=bw - 18)
                     cur_y += draw_h + 6
             elif ui.ai.status in ('GENERATING', 'LOADING'):
-                msg = 'Preparing Qwen model...' if ui.ai.status == 'LOADING' else 'Thinking...'
+                msg = 'Preparing local model...' if ui.ai.status == 'LOADING' else 'Thinking...'
                 display.draw_rect(12, 62, 296, 48, SURFACE, border_color=CYAN, border_radius=12)
                 display.draw_text(24, 77, msg, size='large', color=CYAN if ui.ai.status == 'GENERATING' else AMBER)
             else:
+                model_label = "LFM2.5-1.2B" if "lfm" in os.path.basename(getattr(ui.ai, 'model', '')).lower() or not os.path.basename(getattr(ui.ai, 'model', '')) else os.path.basename(ui.ai.model)[:20]
                 display.draw_text(14, 38, "SURVIVE-X OFFLINE AI", size='large', color=NEON_LIME)
-                display.draw_text(14, 62, "Qwen3.5-0.8B Local · 100% On-Device", size='small', color=CYAN)
+                display.draw_text(14, 62, f"{model_label} Local · 100% On-Device", size='small', color=CYAN)
                 display.draw_text(14, 82, "Medical, water treatment, shelter & navigation.", size='small', color=MUTED)
                 display.draw_rect(12, 108, 296, 36, SURFACE, border_color=PURPLE, border_radius=10)
                 display.draw_text(24, 119, "Tap below to ask any survival question", size='med', color=TEXT_WHITE)
@@ -1463,7 +1464,7 @@ class Handheld:
                  NEON_LIME if state.compass and state.compass.is_calibrated else AMBER),
                 ("GAZETTEER DB", "1.2M+ POI & GeoNames SQLite",
                  "INDEXED", NEON_LIME),
-                ("AI INFERENCE", "Qwen3.5-0.8B Offline GGUF",
+                ("AI INFERENCE", "LFM2.5-1.2B Offline GGUF",
                  "READY" if ui.ai.status == 'READY' else ui.ai.status,
                  NEON_LIME if ui.ai.status == 'READY' else CYAN),
             ]

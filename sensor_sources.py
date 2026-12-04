@@ -73,6 +73,12 @@ class SensorSources:
     def compass(self):
         return self.physical.compass()
 
+    def compass_age_ms(self):
+        return self.physical.compass_age_ms()
+
+    def compass_status(self):
+        return self.physical.compass_status()
+
     def compass_sample(self, *args, **kwargs):
         return self.physical.compass_sample(*args, **kwargs)
 
