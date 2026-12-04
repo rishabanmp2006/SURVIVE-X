@@ -11,7 +11,7 @@
     "ghost_runtime.py": "2898bf5f1384090301a61ab92d6fb909b016e7df4553c519027f3ab8ef1fcb43",
     "compass_calibration.py": "bdd23828f69d2205bf871761bd254c0d256e0ea46edfc744ac44745f34bbe44e",
     "unoq_app.py": "1d8be53cb48a261d2d75a18c00ceef9814ffc6f5e548ee79ef72d275ebfbde5f",
-    "unoq_bridge.py": "8b00dc27fa1a61ba6a73d62fdc87bd29b437eeceb7f835d897f8ba1682d0663b",
+    "unoq_bridge.py": "7eaeefc93a0191f87bcabedd3bd8cb09f7ef1544f3a3e3b6af1ce7267f151d1c",
     "global_places.py": "5a2a630720e2efd873c4f6b648424ba1ccdda9c5da585ddeb0db957d3235f481",
     "bench_compass_cal.json": "8894be2c2fc618aa25fd6a181de9625ca0d001155d81feeeca54045a557e2524",
     "ai_worker.py": "955ed2c5507f0ff7246206d1d0f118bcb737c48b5220981c577a514a2fad40c7",
@@ -25,8 +25,8 @@
     "places.py": "ca03874a65a4e00ccff4df857ebf859f6aa0d57d3b1fd9c5e7f7cff7e864f7d0",
     "places.db": "5e9c5f7baa7237c287a699b14d3a76e0884a19eb8fa6a056d67f56dac6d910e3",
     "places_bengaluru.db": "5bb3f449bcca35aef1950e861aa6e2d854c1518e452e248b1c4bc37417050bca",
-    "wokwi/display_adapter.py": "2e94326b1c78bf210168a8e2f7b4002f72b88ec1cc5033171b771f782fdc25cf",
-    "unoq_sketch/unoq_sketch.ino": "07160cb72d607c678e9e59add17d3b5d93f339da7b593fe1c4a77e974509a3d9",
+    "wokwi/display_adapter.py": "d54869f93b5a1de445fd1ac7e4a244b5ba2228a6ad60fbe12362299a25f41a5a",
+    "unoq_sketch/unoq_sketch.ino": "5cc17b892bf4b28fd50377c3815dc88498c165ff7e067e7ed97e85d8d013ce3b",
     "deploy/unoq/install.sh": "cbedb404f89c676ab6b2b73b858a49c1c7dc4a2cfe27306aae660c19aa3101d1",
     "deploy/unoq/start.sh": "cc4cd99fa2feeb06a4f373475c9deb1704c16aed95b1a8be9be619d20248561c",
     "deploy/unoq/stop.sh": "dc911a8c9c1566d36814f1d20f11d3dbc116b197c9c744eeab0f65b38872eefa",
@@ -39,10 +39,11 @@
     "diag_graphical_frame.py": "63d9acac5c719f6ce1a81e95b0cee97c5d704a95f09238d415ff98534b446b61",
     "deploy/unoq/diag_graphical_frame.py": "63d9acac5c719f6ce1a81e95b0cee97c5d704a95f09238d415ff98534b446b61",
     "touch_calibration.py": "3266659a56ba06a7e026a71b8c97d44acb4b23bcdc6209b759e6e459d5764ce9",
-    "unoq_sketch/dial_motion.h": "65c2e45befb708b2a4b13cb384892426203b25bbe4a8088b221a40612c1ea23b",
+    "unoq_sketch/dial_motion.h": "6eb2acb503b93c0d01985ab8b79372a7a754558c0091facad257229c46a52674",
     "joystick_calibration.py": "b5c392dce608003f22f0fdef89afb71210146860df1788e408355b47a50af6f3",
     "runtime_profiler.py": "f183306863d4a3f2012d1e2676d4029a1191c4df32195d7fa3e6cc63a4ad4928",
     "tools/web/phone_share.html": "db626c0ad34904bdc5b43c3d267f8e0dcdbb8a54af5e60e55229d6cb236538d4",
-    "tools/web/rescue.html": "337cfd5317cbcd47638fe4f5e76500270be65f0ed0fe81841fb72fe63cdc8b0c"
+    "tools/web/rescue.html": "337cfd5317cbcd47638fe4f5e76500270be65f0ed0fe81841fb72fe63cdc8b0c",
+    "unoq_sketch/tft_transfer.h": "7ee466d364bbe059bee6dfb3453198bf1ba16255a6baea04c7884eb50ef78dbd"
   }
 }

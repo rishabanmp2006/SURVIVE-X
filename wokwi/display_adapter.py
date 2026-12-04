@@ -1,4 +1,5 @@
 """Profile 2 display encoder for the Linux-owned SURVIVE-X application."""
+from functools import lru_cache
 import json
 import re
 import unicodedata
@@ -20,7 +21,12 @@ def rgb565(color):
 
 
 def display_text(text):
-    text = str(text).translate(str.maketrans({'•': '-', '°': 'o', '–': '-', '—': '-', '…': '...', '▶': '>', '◀': '<'}))
+    return _normalized_text(str(text))
+
+
+@lru_cache(maxsize=256)
+def _normalized_text(text):
+    text = text.translate(str.maketrans({'•': '-', '°': 'o', '–': '-', '—': '-', '…': '...', '▶': '>', '◀': '<'}))
     text = re.sub(r'(?<!\w)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\w)', r'\1', text)
     text = re.sub(r'(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)', r'\1', text)
     text = re.sub(r'`([^`\n]+)`', r'\1', text)
@@ -42,8 +48,19 @@ class TFTDisplay(DisplayAdapter):
         return 2 if self.handheld and size in ("large", "huge") else 1
 
     def wrap_text(self, text, width, size='med'):
-        # Preserve line breaks while applying fallback before measuring.
-        return super().wrap_text('\n'.join(display_text(line) for line in str(text).split('\n')), width, size)
+        # The normalized classic font advances exactly six pixels per scale.
+        columns = width // (6*self.font_scale(size))
+        lines = []
+        for paragraph in str(text).split('\n'):
+            line = ''
+            for char in display_text(paragraph):
+                if line and len(line) + 1 > columns:
+                    split = line.rfind(' ') + 1 or len(line)
+                    lines.append(line[:split])
+                    line = line[split:]
+                line += char
+            lines.append(line)
+        return lines
 
     def clear(self, color=Colors.BG):
         self.ops = []
@@ -166,8 +183,9 @@ def bounds(op):
     if kind == 'l':
         return min(op[1], op[3]), min(op[2], op[4]), max(op[1], op[3])+1, max(op[2], op[4])+1
     if kind == 'a':
-        if len(op) >= 8:
-            return op[5]-op[7], op[6]-op[7], op[5]+op[7], op[6]+op[7]
+        if len(op) >= 7:
+            x, y = max(0,min(239,op[5]-40)), max(0,min(159,op[6]-40))
+            return x, y, x+81, y+81
         return 219, 60, 300, 141
     if kind == 'p':
         return (min(p[0] for p in op[2:]), min(p[1] for p in op[2:]),
@@ -179,27 +197,56 @@ def intersects(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
-def region_delta(old, new):
+def region_delta(old, new, damage=()):
     """Reconstruct changed rectangles from the complete new drawing stack.
 
     When an intersecting primitive would need clipping other than a plain filled
     rectangle, return None so the caller can send a full frame instead.
     """
-    from difflib import SequenceMatcher
-    old_lines = [compact(op) for op in old]
-    new_lines = [compact(op) for op in new]
-    regions = []
-    for tag, i, j, k, end in SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
-        if tag != 'equal':
-            regions.extend(bounds(op) for op in old[i:j] + new[k:end])
-    if len(old)==len(new) and all(a==b or a[0]==b[0]=='a' for a,b in zip(old,new)):
-        return [b for a,b in zip(old,new) if a!=b]
+    # Most live updates replace a few commands at the same stack indices.
+    # Disjoint insertions/deletions use the conservative middle span.
+    end = min(len(old), len(new))
+    first = 0
+    while first < end and old[first] == new[first]:
+        first += 1
+    if not damage and first == end and len(old) == len(new):
+        return []
+    i, j = len(old), len(new)
+    while i > first and j > first and old[i-1] == new[j-1]:
+        i -= 1
+        j -= 1
+    previous, current = old[first:i], new[first:j]
+    if len(previous) == len(current):
+        pairs = [(a,b) for a,b in zip(previous,current) if a != b]
+        if not damage and all(a[0] == b[0] == 'a' and bounds(a) == bounds(b) for a,b in pairs):
+            return [b for a,b in pairs]
+        regions = []
+        for a, b in pairs:
+            if a[0] == 't' and a[:5] == b[:5]:
+                # Unchanged glyph cells do not need background restoration.
+                prefix = 0
+                for left, right in zip(a[5], b[5]):
+                    if left != right:
+                        break
+                    prefix += 1
+                x, y, right, bottom = bounds(max((a,b), key=lambda op: len(op[5])))
+                regions.append((x + prefix*6*a[3], y, right, bottom))
+            else:
+                regions.extend((bounds(a), bounds(b)))
+    else:
+        regions = [bounds(op) for op in previous + current]
+    for rect in damage:
+        # The MCU feedback ring can overlay a glyph. Restore its full cell row.
+        regions.append(rect)
+        regions.extend(bounds(op) for op in new if op[0] != 'r' and intersects(rect,bounds(op)))
     merged = []
     for region in regions:
         index = 0
         while index < len(merged):
-            if intersects(region, merged[index]):
-                other = merged.pop(index)
+            other = merged[index]
+            adjacent = region[1::2] == other[1::2] and (region[0] == other[2] or region[2] == other[0])
+            if intersects(region, other) or adjacent:
+                merged.pop(index)
                 region = (min(region[0],other[0]), min(region[1],other[1]),
                           max(region[2],other[2]), max(region[3],other[3]))
                 index = 0
@@ -208,7 +255,14 @@ def region_delta(old, new):
         merged.append(region)
     result = []
     for region in merged:
-        for op in new:
+        # Opaque fills hide every earlier layer inside this dirty rectangle.
+        start = 0
+        for idx in range(len(new)-1, -1, -1):
+            op = new[idx]
+            if op[0] == 'r' and op[1] <= region[0] and op[2] <= region[1] and op[1]+op[3] >= region[2] and op[2]+op[4] >= region[3]:
+                start = idx
+                break
+        for op in new[start:]:
             rect = bounds(op)
             if not intersects(rect, region):
                 continue
@@ -226,6 +280,12 @@ def region_delta(old, new):
                         if intersects(edge,region):
                             x,y=max(edge[0],x1),max(edge[1],y1)
                             result.append(['r',x,y,min(edge[2],x2)-x,min(edge[3],y2)-y,op[6],None])
+            elif op[0] == 't' and region[1] <= rect[1] and rect[3] <= region[3]:
+                left, right = max(region[0],rect[0])-rect[0], min(region[2],rect[2])-rect[0]
+                cell = 6*op[3]
+                if left % cell or right % cell:
+                    return None
+                result.append(['t',rect[0]+left,rect[1],op[3],op[4],op[5][left//cell:right//cell]])
             else:
                 return None
     if len(result)>MAX_CHUNKS:
@@ -262,6 +322,7 @@ class IncrementalEncoder(ProtocolEncoder):
         self.baseline = None
         self.pending = None
         self.acknowledged = 0
+        self.feedback_damage = []
 
     def hello(self, now=0, controls=False, joy_enabled=None, enc_enabled=None):
         body = {'width':320, 'height':240, 'color':'RGB565',
@@ -299,38 +360,36 @@ class IncrementalEncoder(ProtocolEncoder):
                   else 'HOME' if app.current_screen in (Screen.HOME, getattr(Screen, 'STARTUP', None))
                   else 'NAVIGATION' if app.current_screen == Screen.NAVIGATION else 'PLACES')
         full = display.ops
-        if not full or len(full)>MAX_CHUNKS or any(len(compact(op).encode())>MAX_PAYLOAD for op in full):
+        if not full or len(full)>MAX_CHUNKS:
             raise ValueError('frame exceeds receiver limits')
         delta = None
         if self.baseline and self.baseline[0] == screen:
-            delta = region_delta(self.baseline[1], full)
+            delta = region_delta(self.baseline[1], full, self.feedback_damage)
         if delta == []:
             return None
-        # Compare exact serialized byte counts without consuming sequence numbers.
-        def wire_size(ops, mode, base):
-            fid = self.frame_id + 1
-            lines = pack_ops(ops)
-            bodies = [('frame_begin', {'frame_id':fid, 'base_frame_id':base or None,
-                       'chunks':len(lines), 'screen':screen, 'mode':mode})]
-            bodies.extend(('draw', {'frame_id':fid, 'index':i, 'payload':line})
-                          for i, line in enumerate(lines))
-            bodies.append(('frame_end', {'frame_id':fid, 'chunks':len(lines), 'checksum':
-                zlib.crc32((screen+'\n'+mode+'\n'+str(base)+'\n'+'\n'.join(lines)+'\n').encode())}))
-            return sum(len(compact({'v':1,'session':self.session,'seq':self.seq+i+1,
-                       't_ms':now,'kind':kind,'body':body}).encode())+1
-                       for i,(kind,body) in enumerate(bodies))
-        use_delta = bool(delta) and wire_size(delta,'DELTA',self.acknowledged) < wire_size(full,'FULL',0)
-        ops = delta if use_delta else full
+        # Reuse packed payloads. Prefer fewer RPC records, then fewer payload bytes.
+        # Each draw has the same envelope fields in either mode.
+        use_delta = False
+        if delta and len(delta) < len(full) // 2:
+            lines = pack_ops(delta)
+            use_delta = True
+        else:
+            lines = pack_ops(full)
+            if delta:
+                candidate = pack_ops(delta)
+                if (len(candidate), sum(map(len,candidate))) < (len(lines), sum(map(len,lines))):
+                    lines = candidate
+                    use_delta = True
         self.frame_id += 1
         fid = self.frame_id
         base = self.acknowledged if use_delta else 0
         mode = 'DELTA' if use_delta else 'FULL'
-        lines = pack_ops(ops)
         crc = zlib.crc32((screen+'\n'+mode+'\n'+str(base)+'\n'+'\n'.join(lines)+'\n').encode())
         packets = [self.packet('frame_begin', {'frame_id':fid, 'base_frame_id':base if use_delta else None,
                     'chunks':len(lines), 'screen':screen, 'mode':mode}, now)]
         packets.extend(self.packet('draw', {'frame_id':fid,'index':i,'payload':line}, now)
                        for i,line in enumerate(lines))
         packets.append(self.packet('frame_end', {'frame_id':fid,'chunks':len(lines),'checksum':crc}, now))
+        self.feedback_damage.clear()
         self.pending = (fid, screen, full)
         return packets

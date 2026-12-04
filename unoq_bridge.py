@@ -129,7 +129,7 @@ class BridgeLink:
             return False
 
     def _transmit_records(self, bridge, records, timeout=5.0):
-        for r_idx, record in enumerate(records):
+        for record in records:
             # A long display transaction must not age every subsequent compass echo.
             if '"kind":"draw"' in record or '"kind":"frame_end"' in record:
                 record = re.sub(r'"t_ms":[0-9]+', lambda _: '"t_ms":'+str(int(self.clock()*1000)&0xffffffff),
@@ -170,8 +170,6 @@ class BridgeLink:
                     time.sleep(0.005)
                 if not accepted:
                     raise RuntimeError(f'MCU rejected fragment [{index}/{len(pieces)}]: {last_status or "transmission deadline exceeded"}')
-            if r_idx < len(records) - 1:
-                time.sleep(0.001)
         self.events.put(('sent',))
 
     def _worker(self):
@@ -277,6 +275,7 @@ class BridgeLink:
         self._clear_compass()
         self.touch_seq = 0
         self.touch_frame = None
+        self.feedback_center = None
         self.encoder = IncrementalEncoder('sx-' + uuid.uuid4().hex[:16])
         self.encoder.touch_enabled = self.touch_points is not None
         self.touch_layouts.clear()
@@ -414,6 +413,19 @@ class BridgeLink:
                         continue
                     phase,x,y=action.split(',')
                     self.touch_seq=seq
+                    if phase == 'down':
+                        self.feedback_center = int(x), int(y)
+                    elif phase == 'up' and self.feedback_center and self.touch_points is not None:
+                        cx, cy = self.feedback_center
+                        # Include the possible one-pixel MCU/host rounding difference.
+                        rect = max(0,cx-4), max(0,cy-4), min(320,cx+5), min(240,cy+5)
+                        damage = self.encoder.feedback_damage
+                        if len(damage) < 8:
+                            damage.append(rect)
+                        else:
+                            damage[:] = [(0,0,320,240)]
+                        self.feedback_center = None
+                        self.dirty = True
                     pending_fid = self.encoder.pending[0] if self.encoder.pending else None
                     known = self.touch_layouts.get(frame_id)
                     layout = self._touch_layout(app) if self.touch_layouts else None
@@ -517,13 +529,19 @@ class BridgeLink:
                 self.encoder.baseline = None
                 packets = self.encoder.frame(app,int(now*1000)&0xffffffff)
             if packets:
+                if not self._send(packets):
+                    # No packet entered the worker queue. Retry a FULL snapshot.
+                    self.encoder.seq -= len(packets)
+                    self.encoder.pending = None
+                    self.encoder.baseline = None
+                    self.dirty = True
+                    return
                 if self.touch_trace:
                     self.trace_frame_mode = json.loads(packets[0])["body"]["mode"]
                 if hasattr(getattr(app, "handheld", None), "targets"):
                     self.touch_layouts[self.encoder.pending[0]] = self._touch_layout(app)
                     if len(self.touch_layouts)>4:
                         del self.touch_layouts[next(iter(self.touch_layouts))]
-                self._send(packets)
             self.dirty = False
         elif self.encoder.baseline and not self.encoder.pending and now-self.last_send>=0.4:
             self._send([self.encoder.ping(int(now*1000)&0xffffffff)])

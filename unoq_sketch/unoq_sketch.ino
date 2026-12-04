@@ -9,6 +9,7 @@
 
 #include <Arduino.h>
 #include "dial_motion.h"
+#include "tft_transfer.h"
 #include <zephyr/kernel.h>
 #include <SPI.h>
 #include <Wire.h>
@@ -324,7 +325,7 @@ void fillParsedPolygon(int polyIdx, uint16_t color, Adafruit_GFX &surface, int t
 // ---------------------------------------------------------------------------
 // Draw Primitive Dispatcher
 // ---------------------------------------------------------------------------
-char staged[MaxChunks][MaxPayload + 1];
+// Validated commands occupy only the bounded primitive, text and polygon pools.
 GFXcanvas16 band(320, 16);
 uint32_t maxRenderMs = 0, maxMagGapMs = 0;
 void pollMagnetometer();
@@ -387,6 +388,14 @@ void paintDial(bool valid) {
   }
 }
 
+void transferRegion(int x, int y, int width, int rows, const uint16_t *pixels, int stride) {
+  static uint8_t wire[640];
+  tft.startWrite();
+  tft.setAddrWindow(x, y, width, rows);
+  transferPixelRows(SPI, pixels, stride, width, rows, wire);
+  tft.endWrite();
+}
+
 void animateDial() {
   uint32_t now = millis();
   bool applyLease = false;
@@ -408,7 +417,7 @@ void animateDial() {
       animating = false;
       lastArrowDisappearReason = ARROW_REASON_EXPLICIT_CLEAR;
       paintDial(false);
-      tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
+      transferRegion(dialX, dialY, 81, 81, dial.getBuffer(), 81);
       return;
     }
     bool wasAnimating = animating;
@@ -418,32 +427,30 @@ void animateDial() {
     if (!wasAnimating && fresh) {
       shownAngle = targetAngle;
       paintDial(true);
-      tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
+      transferRegion(dialX, dialY, 81, 81, dial.getBuffer(), 81);
       ++dialFramesRendered;
     }
     animating = fresh;
   }
-  if (!animating || now - lastStep < 35) return; // ~28-30 FPS
+  if (!animating) return;
   bool fresh = dialFresh(arrowDeadline, now);
   if (!fresh) {
     animating = false;
     ++leaseExpirationCount;
     lastArrowDisappearReason = ARROW_REASON_LEASE_EXPIRED;
     paintDial(false);
-    tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
+    transferRegion(dialX, dialY, 81, 81, dial.getBuffer(), 81);
     return;
   }
+  if (now - lastStep < 32) return;
   float diff = dialDifference(targetAngle, shownAngle);
   if (fabsf(diff) < 0.1f) return;
 
   // Proportional easing with shortest-arc stepping
-  float step = constrain(diff * 0.4f, -18.0f, 18.0f);
-  if (fabsf(step) < 0.5f && fabsf(diff) >= 0.1f) {
-    step = (diff > 0.0f) ? 0.5f : -0.5f;
-  }
-  shownAngle = fmodf(shownAngle + step + 360.0f, 360.0f);
+  shownAngle = dialStep(targetAngle, shownAngle, min(now-lastStep, (uint32_t)64));
   paintDial(true);
-  tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
+  // The rotating needle lies within 34 pixels of centre. The outer ring is static.
+  transferRegion(dialX+6, dialY+6, 69, 69, dial.getBuffer()+6*81+6, 81);
   ++dialFramesRendered;
   lastStep = now;
 }
@@ -542,20 +549,22 @@ bool parseOp(JsonArrayConst op) {
 
 void drawParsedOp(const ParsedOp &p, Adafruit_GFX &surface, int top, bool buffered) {
   if (p.kind == 'a') {
-    dialX = p.b;
-    dialY = p.c;
-    targetAngle = (float)p.a;
-    dialColor = p.color;
-    dialBg = p.color2;
-    if (!animating) shownAngle = targetAngle;
-    int32_t remaining = int32_t(p.expiry - commitTick);
-    uint32_t ttl = constrain(remaining, 0, 3000);
-    arrowPendingTtl = ttl;
-    arrowPendingRenewal = true;
-    arrowDeadline = millis() + ttl;
-    animating = dialFresh(arrowDeadline, millis());
-    paintDial(animating);
-    if (!buffered) tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
+    if (!buffered || top <= p.c) {
+      dialX = p.b;
+      dialY = p.c;
+      targetAngle = (float)p.a;
+      dialColor = p.color;
+      dialBg = p.color2;
+      if (!animating) shownAngle = targetAngle;
+      int32_t remaining = int32_t(p.expiry - commitTick);
+      uint32_t ttl = constrain(remaining, 0, 3000);
+      arrowPendingTtl = ttl;
+      arrowPendingRenewal = true;
+      arrowDeadline = millis() + ttl;
+      animating = dialFresh(arrowDeadline, millis());
+      paintDial(animating);
+    }
+    if (!buffered) transferRegion(dialX, dialY, 81, 81, dial.getBuffer(), 81);
     else if (top <= dialY + 80 && top + 16 > dialY) {
       // Clip band slice of dial(81, 81) into band(320, 16)
       int y0 = max(top, dialY);
@@ -592,6 +601,42 @@ void drawParsedOp(const ParsedOp &p, Adafruit_GFX &surface, int top, bool buffer
   }
 }
 
+// The band retains screen x coordinates, so GFX rasterization stays identical.
+bool insideRect(const ParsedOp &op, const ParsedOp &rect) {
+  if (op.minY < rect.b || op.maxY >= rect.b + rect.d) return false;
+  int left = op.a, right = left;
+  switch (op.kind) {
+    case 'r': right = left + op.c - 1; break;
+    case 't': right = left + 6 * op.flags * op.d - 1; break;
+    case 'l': left = min(op.a, op.c); right = max(op.a, op.c); break;
+    case 'a': left = op.b; right = left + 80; break;
+    case 'p':
+      left = right = polyPool[op.a][0];
+      for (int i = 2; i < 14; i += 2) {
+        left = min(left, (int)polyPool[op.a][i]);
+        right = max(right, (int)polyPool[op.a][i]);
+      }
+      break;
+    default: return false;
+  }
+  return left >= rect.a && right < rect.a + rect.c;
+}
+
+void paintRegion(unsigned first, unsigned end, int x, int y, int width, int height, bool clearBand) {
+  for (int top = y; top < y + height; top += 16) {
+    int rows = min(16, y + height - top);
+    if (clearBand) band.fillScreen(0);
+    for (unsigned j = first; j < end; ++j) {
+      if (parsedOps[j].maxY >= top && parsedOps[j].minY < top + rows)
+        drawParsedOp(parsedOps[j], band, top, true);
+    }
+    transferRegion(x, top, width, rows, band.getBuffer()+x, 320);
+    pollTouch();
+    pollInputs();
+    pollMagnetometer();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Protocol Parser for Assembled Profile 3 Records
 // ---------------------------------------------------------------------------
@@ -624,7 +669,7 @@ void processProtocolRecord(const char *buf) {
   if (strcmp(kind, "hello") == 0) {
     if (animating) {
       paintDial(false);
-      tft.drawRGBBitmap(dialX, dialY, dial.getBuffer(), 81, 81);
+      transferRegion(dialX, dialY, 81, 81, dial.getBuffer(), 81);
       animating=false;
     }
     touchDown = false;
@@ -696,6 +741,7 @@ void processProtocolRecord(const char *buf) {
     activeFrameId = fid;
     expectedChunks = chunks;
     receivedChunks = 0;
+    parsedCount = textPoolLen = polyPoolCount = 0;
     frameState = FRAME_RECEIVING;
     if (scr) strncpy(activeScreen, scr, sizeof(activeScreen) - 1);
 
@@ -722,8 +768,12 @@ void processProtocolRecord(const char *buf) {
     runningCrc = crc32Update(runningCrc, payload, strlen(payload));
     runningCrc = crc32Update(runningCrc, "\n", 1);
 
-    // Render primitive to TFT display
-    strcpy(staged[idx], payload);
+    // Decode into the transaction pools. Only a valid frame_end may paint.
+    JsonDocument ops;
+    if (deserializeJson(ops, payload) || !parseOp(ops.as<JsonArrayConst>())) {
+      frameState = FRAME_CORRUPT;
+      return;
+    }
     ++receivedChunks;
     return;
   }
@@ -754,48 +804,29 @@ void processProtocolRecord(const char *buf) {
     uint32_t start = millis();
     commitMillis=start; commitTick=doc["t_ms"] | 0U;
 
-    // Parse and validate complete frame once before touching display (Stage 6.2.3)
-    parsedCount = 0;
-    textPoolLen = 0;
-    polyPoolCount = 0;
-    for (unsigned i = 0; i < receivedChunks; ++i) {
-      pollTouch();
-      JsonDocument ops;
-      if (deserializeJson(ops, staged[i]) || !parseOp(ops.as<JsonArrayConst>())) {
-        frameState = FRAME_IDLE;
-        Bridge.notify("sx_event", "resync", String(activeSession), acknowledgedFrameId, "INVALID DRAW", ++eventSeq);
-        return;
-      }
-    }
-
     if (!activeIsDelta || strcmp(activeScreen,"NAVIGATION")) animating=false;
-    bool buffered = !activeIsDelta && band.getBuffer();
-    if (buffered) {
-      for (int top = 0; top < 240; top += 16) {
-        band.fillScreen(0);
-        for (unsigned i = 0; i < parsedCount; ++i) {
-          if (parsedOps[i].maxY < top || parsedOps[i].minY >= top + 16) continue;
-          drawParsedOp(parsedOps[i], band, top, true);
-        }
-        tft.drawRGBBitmap(0, top, band.getBuffer(), 320, 16);
-        pollTouch();
-        pollInputs();
-        pollMagnetometer();
-      }
+    if (!activeIsDelta && band.getBuffer()) {
+      // Preserve FULL semantics even for clipped or transparent first primitives.
+      const ParsedOp &first = parsedOps[0];
+      bool opaque = parsedCount && first.kind == 'r' && first.a == 0 && first.b == 0 &&
+                    first.c == 320 && first.d == 240;
+      paintRegion(0, parsedCount, 0, 0, 320, 240, !opaque);
     } else {
-      tft.startWrite();
-      for (unsigned i = 0; i < parsedCount; ++i) {
-        if (i && (i % 4)==0) {
-          tft.endWrite();
+      for (unsigned i = 0; i < parsedCount;) {
+        const ParsedOp &base = parsedOps[i];
+        if (base.kind == 'r' && band.getBuffer()) {
+          unsigned end = i + 1;
+          while (end < parsedCount && insideRect(parsedOps[end], base)) ++end;
+          paintRegion(i, end, base.a, base.b, base.c, base.d, false);
+          i = end;
+        } else {
+          drawParsedOp(base, tft, 0, false);
+          ++i;
           pollTouch();
-          tft.startWrite();
+          pollInputs();
+          pollMagnetometer();
         }
-        drawParsedOp(parsedOps[i], tft, 0, false);
       }
-      tft.endWrite();
-      pollTouch();
-      pollInputs();
-      pollMagnetometer();
     }
     uint32_t renderDuration = millis() - start;
     maxRenderMs = max(maxRenderMs, renderDuration);
