@@ -51,6 +51,9 @@ class BridgeLink:
         self.joy_config = None
         self.joy_config_ok = False
         self.controls_config_ok = True
+        self.peripheral_status = {'joy': 0, 'enc': 0, 'faults': 0}
+        self.suppressed_actions = 0
+        self._recent_dir_actions = []
         self._layout_display = None
         self.bridge_factory = bridge_factory or self._official_bridge
         if calibrator is None:
@@ -89,8 +92,8 @@ class BridgeLink:
             from touch_calibration import transform
             x,y = transform(self.touch_mapping,int(match[2]),int(match[3]))
             kind,action = 'touch',f'{match[1]},{x},{y}'
-        max_action_len = 32 if kind in ('compass', 'resync') else 16
-        if (kind not in ('ack', 'resync', 'action', 'touch', 'boot', 'compass') or not isinstance(session,str)
+        max_action_len = 32 if kind in ('compass', 'resync', 'periph') else 16
+        if (kind not in ('ack', 'resync', 'action', 'touch', 'boot', 'compass', 'periph') or not isinstance(session,str)
                 or len(session)>23 or type(frame_id) is not int or not 0 <= frame_id <= 0xffffffff
                 or type(seq) is not int or not 0 < seq <= 0xffffffff
                 or not isinstance(action,str) or len(action)>max_action_len):
@@ -114,6 +117,12 @@ class BridgeLink:
                     self.coalesced_compass += 1
                 self.latest_compass = session, seq, frame_id, axes, self.clock()
             return True
+        if kind == 'periph':
+            try:
+                self.events.put_nowait(('event', kind, session, frame_id, action, seq, self.clock()))
+                return True
+            except queue.Full:
+                return False
         if kind == 'action' and not self.joystick_enabled and not self.encoder_enabled:
             return False
         if kind == 'touch' and action.startswith('move,') and self.events.qsize() >= 32:
@@ -208,6 +217,12 @@ class BridgeLink:
                                                   int(bool(cfg.get('invert_x'))), int(bool(cfg.get('invert_y'))),
                                                   int(bool(cfg.get('swap_axes'))), timeout=0.5)
                                 joy_ok = (res is True or (isinstance(res, str) and res.startswith('OK')))
+                                if joy_ok:
+                                    try:
+                                        bridge.call('sx_joy_bounds', int(cfg['min_x']), int(cfg['max_x']),
+                                                    int(cfg['min_y']), int(cfg['max_y']), timeout=0.3)
+                                    except Exception:
+                                        pass
                             except Exception:
                                 joy_ok = False
                             self.events.put(('joy_config_ack', joy_ok))
@@ -463,7 +478,22 @@ class BridgeLink:
                     self.dirty=True
                     if phase=='up':
                         self.touch_frame=None
+                elif event_kind == 'periph':
+                    m_p = re.fullmatch(r'J:(\d+),E:(\d+),F:(\d+)', action)
+                    if m_p:
+                        self.peripheral_status = {
+                            'joy': int(m_p[1]),
+                            'enc': int(m_p[2]),
+                            'faults': int(m_p[3]),
+                        }
                 elif event_kind == 'action' and not self.sensor_only:
+                    if action in ('UP', 'DOWN', 'LEFT', 'RIGHT'):
+                        now_act = self.clock()
+                        self._recent_dir_actions = [t for t in self._recent_dir_actions if now_act - t <= 0.25]
+                        if len(self._recent_dir_actions) >= 6:
+                            self.suppressed_actions += 1
+                            continue
+                        self._recent_dir_actions.append(now_act)
                     try:
                         line=json.dumps({'v':1,'session':'adapter','seq':seq,'kind':'action',
                                          'body':{'action':action}})

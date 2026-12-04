@@ -51,7 +51,7 @@ class Stage631BootAndControlsTests(unittest.TestCase):
         router = MockRouter()
         link = BridgeLink(lambda: router, joystick_enabled=False, encoder_enabled=False)
         self.addCleanup(link.close)
-        wait_for(link, self.ui, lambda: link.encoder and link.active and link.confirmed)
+        wait_for(link, self.ui, lambda: bool(router.frames) and link.encoder and link.encoder.baseline is not None)
 
         # Verify hello carries joy_enabled=False, enc_enabled=False, controls=False
         hello_pkt = json.loads(router.frames[0] if router.frames else '{}') if False else None

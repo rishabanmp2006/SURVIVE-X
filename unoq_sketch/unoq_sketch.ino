@@ -138,27 +138,63 @@ uint32_t crc32Update(uint32_t crc, const char *data, size_t len) {
 }
 
 // ---------------------------------------------------------------------------
-// Input Debouncing & Joystick / Rotary Encoder State
+// Input Debouncing & Peripheral Fault Tolerance State (Stage 6.6.3.1)
 // ---------------------------------------------------------------------------
+enum PeriphHealth {
+  PERIPH_DISABLED = 0,
+  PERIPH_WARMING = 1,
+  PERIPH_OK = 2,
+  PERIPH_FAULT_UNSTABLE = 3,
+  PERIPH_FAULT_RANGE = 4,
+  PERIPH_FAULT_STUCK = 5,
+  PERIPH_FAULT_NOISE = 6
+};
+
+const char *periphHealthStr(uint8_t h) {
+  switch ((PeriphHealth)h) {
+    case PERIPH_OK: return "OK";
+    case PERIPH_WARMING: return "WARMING";
+    case PERIPH_FAULT_UNSTABLE: return "FAULT_UNSTABLE";
+    case PERIPH_FAULT_RANGE: return "FAULT_RANGE";
+    case PERIPH_FAULT_STUCK: return "FAULT_STUCK";
+    case PERIPH_FAULT_NOISE: return "FAULT_NOISE";
+    default: return "DISABLED";
+  }
+}
+
 uint32_t lastJoySample = 0;
-bool joyArmed = true;
+bool joyArmed = false;
 int lastSelState = HIGH;
 int lastBackState = HIGH;
 uint8_t lastClkState = HIGH;
 uint32_t lastEncoderEvent = 0;
 uint32_t lastDebounceTime = 0;
 
-// Joystick calibration & diagnostic telemetry (Stage 6.2.3)
+// Joystick calibration, health & diagnostic telemetry
 int joyCenterX = 2048, joyCenterY = 2048;
+int joyCalMinX = 0, joyCalMaxX = 4095, joyCalMinY = 0, joyCalMaxY = 4095;
 int joyMinX = 4095, joyMaxX = 0, joyMinY = 4095, joyMaxY = 0;
 int joyLastX = 2048, joyLastY = 2048;
+int joyLastSpreadX = 0, joyLastSpreadY = 0;
 int joyDeadzone = 450;
 int joyTrigger = 950;
 bool joyInvertX = false, joyInvertY = false, joySwapAxes = false;
 uint32_t joySamples = 0, joyEventsEmitted = 0;
 uint32_t joyHoldStart = 0, joyLastRepeat = 0;
+uint8_t joyHoldRepeats = 0;
 const char *joyHeldDir = nullptr;
 bool joyDiagActive = false;
+
+PeriphHealth joyHealth = PERIPH_DISABLED;
+PeriphHealth encHealth = PERIPH_DISABLED;
+uint8_t joyNeutralCount = 0;
+uint8_t joyInstabilityStreak = 0;
+uint8_t joyRangeStreak = 0;
+uint32_t joyFaultCount = 0, joyRecoveryCount = 0, joySuppressedCount = 0;
+uint32_t encFaultCount = 0, encSuppressedCount = 0;
+uint32_t lastPeriphNotifyMs = 0;
+uint32_t encCooldownUntil = 0;
+uint32_t encStableHighSince = 0;
 
 // ---------------------------------------------------------------------------
 // QMC5883P Magnetometer State & Telemetry
@@ -678,6 +714,12 @@ void processProtocolRecord(const char *buf) {
     controlsEnabled = doc["body"]["controls"] | false;
     joystickEnabled = doc["body"]["joy_enabled"].is<bool>() ? doc["body"]["joy_enabled"].as<bool>() : controlsEnabled;
     encoderEnabled = doc["body"]["enc_enabled"].is<bool>() ? doc["body"]["enc_enabled"].as<bool>() : controlsEnabled;
+    joyArmed = false;
+    joyNeutralCount = 0;
+    joyInstabilityStreak = 0;
+    joyRangeStreak = 0;
+    joyHealth = joystickEnabled ? PERIPH_WARMING : PERIPH_DISABLED;
+    encHealth = encoderEnabled ? PERIPH_OK : PERIPH_DISABLED;
     if (doc["body"].containsKey("touch_cal")) {
       JsonArrayConst cal = doc["body"]["touch_cal"];
       if (cal.size() == 6) {
@@ -848,17 +890,73 @@ void processProtocolRecord(const char *buf) {
 // ---------------------------------------------------------------------------
 // Joystick & Rotary Encoder Sampling Loop
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Joystick & Rotary Encoder Sampling Loop with Peripheral Fault Tolerance
+// ---------------------------------------------------------------------------
+static void readAdcMedianSpread(uint8_t pin, int *medianOut, int *spreadOut) {
+  (void)analogRead(pin); // Dummy read to settle ADC S/H capacitor after channel switch
+  int s0 = analogRead(pin);
+  int s1 = analogRead(pin);
+  int s2 = analogRead(pin);
+  int lo = min(s0, min(s1, s2));
+  int hi = max(s0, max(s1, s2));
+  *medianOut = (s0 + s1 + s2) - lo - hi;
+  *spreadOut = hi - lo;
+}
+
+static void notifyPeriphHealth(uint32_t now) {
+  static PeriphHealth prevJoy = PERIPH_DISABLED;
+  static PeriphHealth prevEnc = PERIPH_DISABLED;
+  if (!guiActive) return;
+  if (joyHealth != prevJoy || encHealth != prevEnc) {
+    if (lastPeriphNotifyMs == 0 || (now - lastPeriphNotifyMs >= 2000)) {
+      prevJoy = joyHealth;
+      prevEnc = encHealth;
+      lastPeriphNotifyMs = now;
+      char msg[32];
+      snprintf(msg, sizeof(msg), "J:%d,E:%d,F:%lu", (int)joyHealth, (int)encHealth,
+               (unsigned long)(joyFaultCount + encFaultCount));
+      Bridge.notify("sx_event", "periph", String(activeSession), acknowledgedFrameId, String(msg), ++eventSeq);
+    }
+  }
+}
+
 void pollInputs() {
   if (!joyDiagActive && (!guiActive || (!joystickEnabled && !encoderEnabled))) return;
   uint32_t now = millis();
 
-  // 1. Rotary Encoder Quadrature Decoding (only when encoderEnabled)
+  // 1. Rotary Encoder Quadrature Decoding with Noise-Burst Isolation
   if (encoderEnabled) {
+    static uint32_t encBurstStart = 0;
+    static uint8_t encBurstEdges = 0;
     uint8_t clk = digitalRead(ENC_CLK_PIN);
-    if (clk != lastClkState) {
-      if (clk == LOW) {
+
+    if (encHealth == PERIPH_FAULT_NOISE) {
+      if (clk == HIGH) {
+        if (encStableHighSince == 0) encStableHighSince = now;
+        if (now >= encCooldownUntil && (now - encStableHighSince >= 200)) {
+          encHealth = PERIPH_OK;
+          encBurstEdges = 0;
+        }
+      } else {
+        encStableHighSince = 0;
+      }
+      lastClkState = clk;
+    } else if (clk != lastClkState) {
+      if (now - encBurstStart > 60) {
+        encBurstStart = now;
+        encBurstEdges = 1;
+      } else {
+        ++encBurstEdges;
+      }
+      if (encBurstEdges > 6) {
+        encHealth = PERIPH_FAULT_NOISE;
+        ++encFaultCount;
+        ++encSuppressedCount;
+        encCooldownUntil = now + 250;
+        encStableHighSince = 0;
+      } else if (clk == LOW && encHealth == PERIPH_OK) {
         uint8_t dt = digitalRead(ENC_DT_PIN);
-        // Debounce & rate limiting: enforce >= 25ms between distinct detents
         if (now - lastEncoderEvent >= 25) {
           if (guiActive) {
             if (dt != clk) {
@@ -874,27 +972,34 @@ void pollInputs() {
     }
   }
 
-  // 2. 50 Hz Joystick & Push Button Sampling with Debounce & Spike Rejection
+  // 2. 50 Hz Joystick & Push Button Sampling with Multi-Sample Median & Fault Isolation
   if (now - lastJoySample < 20) return;
   lastJoySample = now;
 
-  int rawX = analogRead(JOY_X_PIN);
-  int rawY = analogRead(JOY_Y_PIN);
+  int rawX = 2048, spreadX = 0;
+  int rawY = 2048, spreadY = 0;
+  readAdcMedianSpread(JOY_X_PIN, &rawX, &spreadX);
+  readAdcMedianSpread(JOY_Y_PIN, &rawY, &spreadY);
   int sel = digitalRead(JOY_SEL_PIN);
   int back = digitalRead(ENC_SW_PIN);
 
   static int prevRawX = 2048, prevRawY = 2048;
+  static bool hasPrevRaw = false;
   static uint32_t selLowSince = 0, backLowSince = 0;
+  static uint32_t backHighSince = 0;
   static bool selFired = false, backFired = false;
   static const char *pendingDir = nullptr;
   static uint8_t dirConfirmCount = 0;
 
-  bool adcJump = (abs(rawX - prevRawX) > 1400 || abs(rawY - prevRawY) > 1400);
+  bool adcJump = hasPrevRaw && (abs(rawX - prevRawX) > 1600 || abs(rawY - prevRawY) > 1600);
+  hasPrevRaw = true;
   prevRawX = rawX;
   prevRawY = rawY;
 
   joyLastX = rawX;
   joyLastY = rawY;
+  joyLastSpreadX = spreadX;
+  joyLastSpreadY = spreadY;
   if (rawX < joyMinX) joyMinX = rawX;
   if (rawX > joyMaxX) joyMaxX = rawX;
   if (rawY < joyMinY) joyMinY = rawY;
@@ -905,79 +1010,167 @@ void pollInputs() {
 
   const char *action = nullptr;
 
-  // Debounced Joystick Select (D4, >= 30ms stable LOW)
+  // Encoder Back Switch (D2, >= 30ms stable LOW, > 5000ms stuck guard)
+  if (encoderEnabled) {
+    if (encHealth == PERIPH_FAULT_STUCK) {
+      if (back == HIGH) {
+        if (backHighSince == 0) backHighSince = now;
+        if (now - backHighSince >= 200) {
+          encHealth = PERIPH_OK;
+          backLowSince = 0;
+          backFired = false;
+        }
+      } else {
+        backHighSince = 0;
+      }
+    } else if (encHealth == PERIPH_OK) {
+      if (back == LOW) {
+        backHighSince = 0;
+        if (backLowSince == 0) backLowSince = now;
+        else if (!backFired && (now - backLowSince >= 30)) {
+          action = "BACK";
+          backFired = true;
+        } else if (now - backLowSince >= 5000) {
+          encHealth = PERIPH_FAULT_STUCK;
+          ++encFaultCount;
+        }
+      } else {
+        backLowSince = 0;
+        backFired = false;
+      }
+    }
+  }
+
+  // Joystick Health Gate & Directional Decoding
   if (joystickEnabled) {
-    if (sel == LOW) {
-      if (selLowSince == 0) selLowSince = now;
-      else if (!selFired && (now - selLowSince >= 30)) {
-        action = "SELECT";
-        selFired = true;
-      }
-    } else {
-      selLowSince = 0;
-      selFired = false;
-    }
-  }
-
-  // Debounced Encoder Back Switch (D2, >= 30ms stable LOW)
-  if (!action && encoderEnabled) {
-    if (back == LOW) {
-      if (backLowSince == 0) backLowSince = now;
-      else if (!backFired && (now - backLowSince >= 30)) {
-        action = "BACK";
-        backFired = true;
-      }
-    } else {
-      backLowSince = 0;
-      backFired = false;
-    }
-  }
-
-  // Analog Joystick Directional Decoding (only when joystickEnabled and no EMI rail jump)
-  if (!action && joystickEnabled && !adcJump) {
     int dx = joySwapAxes ? (rawY - joyCenterY) : (rawX - joyCenterX);
     int dy = joySwapAxes ? (rawX - joyCenterX) : (rawY - joyCenterY);
     if (joyInvertX) dx = -dx;
     if (joyInvertY) dy = -dy;
 
-    const char *dir = nullptr;
-    if (abs(dx) >= abs(dy)) {
-      if (dx < -joyTrigger) dir = "LEFT";
-      else if (dx > joyTrigger) dir = "RIGHT";
+    bool inDeadzone = (abs(dx) <= joyDeadzone && abs(dy) <= joyDeadzone);
+    bool rangeBad = (rawX < joyCalMinX - 250 || rawX > joyCalMaxX + 250 ||
+                     rawY < joyCalMinY - 250 || rawY > joyCalMaxY + 250);
+    bool unstable = (spreadX > 250 || spreadY > 250 || adcJump);
+
+    if (rangeBad) {
+      ++joyRangeStreak;
+      ++joySuppressedCount;
+      joyNeutralCount = 0;
+      if (joyRangeStreak >= 3 && joyHealth != PERIPH_FAULT_RANGE) {
+        joyHealth = PERIPH_FAULT_RANGE;
+        ++joyFaultCount;
+        joyArmed = false;
+      }
     } else {
-      if (dy < -joyTrigger) dir = "UP";
-      else if (dy > joyTrigger) dir = "DOWN";
+      joyRangeStreak = 0;
     }
 
-    if (dir == nullptr) {
-      dirConfirmCount = 0;
+    if (unstable) {
+      ++joyInstabilityStreak;
+      ++joySuppressedCount;
+      joyNeutralCount = 0;
       pendingDir = nullptr;
-      if (abs(dx) <= joyDeadzone && abs(dy) <= joyDeadzone) {
-        joyArmed = true;
-        joyHeldDir = nullptr;
+      dirConfirmCount = 0;
+      if (joyInstabilityStreak >= 3 && joyHealth != PERIPH_FAULT_UNSTABLE) {
+        joyHealth = PERIPH_FAULT_UNSTABLE;
+        ++joyFaultCount;
+        joyArmed = false;
       }
     } else {
-      if (dir == pendingDir) {
-        if (dirConfirmCount < 10) ++dirConfirmCount;
+      joyInstabilityStreak = 0;
+    }
+
+    if (joyHealth == PERIPH_WARMING || joyHealth >= PERIPH_FAULT_UNSTABLE) {
+      // Require 10 consecutive stable neutral samples (200ms) with button released to activate/recover
+      if (!rangeBad && !unstable && inDeadzone && sel == HIGH) {
+        if (joyNeutralCount < 10) ++joyNeutralCount;
+        if (joyNeutralCount >= 10) {
+          if (joyHealth >= PERIPH_FAULT_UNSTABLE) ++joyRecoveryCount;
+          joyHealth = PERIPH_OK;
+          joyArmed = true;
+          joyHeldDir = nullptr;
+          joyHoldRepeats = 0;
+          selLowSince = 0;
+          selFired = false;
+        }
       } else {
-        pendingDir = dir;
-        dirConfirmCount = 1;
+        joyNeutralCount = 0;
       }
-      if (joyArmed && dirConfirmCount >= 2) {
-        action = dir;
-        joyArmed = false;
-        joyHeldDir = dir;
-        joyHoldStart = now;
-        joyLastRepeat = now;
-      } else if (joyHeldDir == dir && (now - joyHoldStart >= 450) && (now - joyLastRepeat >= 220)) {
-        action = dir;
-        joyLastRepeat = now;
+    } else if (joyHealth == PERIPH_OK && !rangeBad && !unstable) {
+      // Debounced Joystick Select (D4, >= 30ms stable LOW, > 5000ms stuck guard)
+      if (!action) {
+        if (sel == LOW) {
+          if (selLowSince == 0) selLowSince = now;
+          else if (!selFired && (now - selLowSince >= 30)) {
+            action = "SELECT";
+            selFired = true;
+          } else if (now - selLowSince >= 5000) {
+            joyHealth = PERIPH_FAULT_STUCK;
+            ++joyFaultCount;
+            joyArmed = false;
+            joyNeutralCount = 0;
+          }
+        } else {
+          selLowSince = 0;
+          selFired = false;
+        }
+      }
+
+      if (!action && joyHealth == PERIPH_OK) {
+        const char *dir = nullptr;
+        if (abs(dx) >= abs(dy)) {
+          if (dx < -joyTrigger) dir = "LEFT";
+          else if (dx > joyTrigger) dir = "RIGHT";
+        } else {
+          if (dy < -joyTrigger) dir = "UP";
+          else if (dy > joyTrigger) dir = "DOWN";
+        }
+
+        if (dir == nullptr) {
+          dirConfirmCount = 0;
+          pendingDir = nullptr;
+          if (inDeadzone) {
+            joyArmed = true;
+            joyHeldDir = nullptr;
+            joyHoldRepeats = 0;
+          }
+        } else {
+          if (dir == pendingDir) {
+            if (dirConfirmCount < 10) ++dirConfirmCount;
+          } else {
+            pendingDir = dir;
+            dirConfirmCount = 1;
+          }
+          if (joyArmed && dirConfirmCount >= 2) {
+            action = dir;
+            joyArmed = false;
+            joyHeldDir = dir;
+            joyHoldStart = now;
+            joyLastRepeat = now;
+            joyHoldRepeats = 0;
+          } else if (joyHeldDir == dir && (now - joyHoldStart >= 450) && (now - joyLastRepeat >= 220)) {
+            if (joyHoldRepeats >= 12) {
+              // Stuck off-center / floating rail guard
+              joyHealth = PERIPH_FAULT_STUCK;
+              ++joyFaultCount;
+              ++joySuppressedCount;
+              joyArmed = false;
+              joyNeutralCount = 0;
+            } else {
+              action = dir;
+              joyLastRepeat = now;
+              ++joyHoldRepeats;
+            }
+          }
+        }
       }
     }
   }
 
   lastSelState = sel;
   lastBackState = back;
+  notifyPeriphHealth(now);
 
   if (action) {
     ++joyEventsEmitted;
@@ -1212,13 +1405,20 @@ String onJoyDiag() {
   joyDiagActive = true;
   int sel = digitalRead(JOY_SEL_PIN);
   int back = digitalRead(ENC_SW_PIN);
-  char buf[256];
+  char buf[384];
   snprintf(buf, sizeof(buf),
-           "{\"x\":%d,\"y\":%d,\"min_x\":%d,\"max_x\":%d,\"min_y\":%d,\"max_y\":%d,\"cx\":%d,\"cy\":%d,\"sel\":%d,\"back\":%d,\"samples\":%lu,\"events\":%lu,\"armed\":%d,\"res\":12}",
+           "{\"x\":%d,\"y\":%d,\"min_x\":%d,\"max_x\":%d,\"min_y\":%d,\"max_y\":%d,\"cx\":%d,\"cy\":%d,"
+           "\"sel\":%d,\"back\":%d,\"samples\":%lu,\"events\":%lu,\"armed\":%d,\"res\":12,"
+           "\"health\":\"%s\",\"enc_health\":\"%s\",\"spread_x\":%d,\"spread_y\":%d,"
+           "\"suppressed\":%lu,\"faults\":%lu,\"recoveries\":%lu,\"enc_faults\":%lu}",
            joyLastX, joyLastY, joyMinX == 4095 ? joyLastX : joyMinX, joyMaxX,
            joyMinY == 4095 ? joyLastY : joyMinY, joyMaxY, joyCenterX, joyCenterY,
            sel == LOW ? 1 : 0, back == LOW ? 1 : 0,
-           (unsigned long)joySamples, (unsigned long)joyEventsEmitted, joyArmed ? 1 : 0);
+           (unsigned long)joySamples, (unsigned long)joyEventsEmitted, joyArmed ? 1 : 0,
+           periphHealthStr(joyHealth), periphHealthStr(encHealth),
+           joyLastSpreadX, joyLastSpreadY,
+           (unsigned long)joySuppressedCount, (unsigned long)joyFaultCount,
+           (unsigned long)joyRecoveryCount, (unsigned long)encFaultCount);
   return String(buf);
 }
 
@@ -1233,10 +1433,38 @@ String onJoyConfig(int cx, int cy, int dz, int trig, int invX, int invY, int swa
   return String("OK");
 }
 
+String onJoyBounds(int minX, int maxX, int minY, int maxY) {
+  if (minX >= 0 && maxX <= 4095 && maxX - minX >= 600 &&
+      minY >= 0 && maxY <= 4095 && maxY - minY >= 600) {
+    joyCalMinX = minX;
+    joyCalMaxX = maxX;
+    joyCalMinY = minY;
+    joyCalMaxY = maxY;
+    return String("OK");
+  }
+  return String("ERR:BOUNDS");
+}
+
 String onControlsConfig(int joyEn, int encEn) {
+  bool prevJoy = joystickEnabled;
+  bool prevEnc = encoderEnabled;
   joystickEnabled = (joyEn != 0);
   encoderEnabled = (encEn != 0);
   controlsEnabled = joystickEnabled || encoderEnabled;
+  if (!joystickEnabled) {
+    joyHealth = PERIPH_DISABLED;
+    joyArmed = false;
+    joyNeutralCount = 0;
+  } else if (!prevJoy) {
+    joyHealth = PERIPH_WARMING;
+    joyArmed = false;
+    joyNeutralCount = 0;
+  }
+  if (!encoderEnabled) {
+    encHealth = PERIPH_DISABLED;
+  } else if (!prevEnc) {
+    encHealth = PERIPH_OK;
+  }
   return String("OK");
 }
 
@@ -1576,6 +1804,7 @@ void setup() {
   Bridge.provide_safe("sx_mag_telemetry", onMagTelemetry);
   Bridge.provide_safe("sx_joy_diag", onJoyDiag);
   Bridge.provide_safe("sx_joy_config", onJoyConfig);
+  Bridge.provide_safe("sx_joy_bounds", onJoyBounds);
   Bridge.provide_safe("sx_controls_config", onControlsConfig);
   Bridge.provide_safe("sx_boot_status", onBootStatus);
 
