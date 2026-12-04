@@ -93,8 +93,63 @@ def draw_badge(display, x: int, y: int, text: str,
 
 
 def draw_icon(display, icon: str, cx: int, cy: int, color: Tuple[int, int, int],
-              bg_color: Tuple[int, int, int] = SURFACE):
-    """Draws sleek Neon Horizon vector icons (~16x16) using lightweight primitives."""
+              bg_color: Tuple[int, int, int] = SURFACE, large: bool = False):
+    """Draws sleek Neon Horizon vector icons (~16px default, ~24px when large=True)."""
+    if large:
+        if icon == 'ai':
+            # Large rounded chat bubble + twin neon spark dots
+            display.draw_rect(cx - 12, cy - 10, 24, 17, color, border_radius=6)
+            display.draw_rect(cx - 9, cy - 7, 18, 11, bg_color, border_radius=4)
+            display.draw_line(cx - 7, cy + 6, cx - 3, cy + 11, color)
+            display.draw_line(cx - 3, cy + 11, cx - 1, cy + 6, color)
+            display.draw_rect(cx - 5, cy - 3, 3, 3, NEON_LIME, border_radius=1)
+            display.draw_rect(cx + 2, cy - 3, 3, 3, CYAN, border_radius=1)
+        elif icon == 'nav':
+            # Large crisp navigation chevron arrow
+            display.draw_line(cx, cy - 12, cx + 10, cy + 10, color)
+            display.draw_line(cx, cy - 12, cx - 10, cy + 10, color)
+            display.draw_line(cx - 1, cy - 10, cx + 9, cy + 10, color)
+            display.draw_line(cx + 1, cy - 10, cx - 9, cy + 10, color)
+            display.draw_line(cx - 10, cy + 10, cx, cy + 4, color)
+            display.draw_line(cx + 10, cy + 10, cx, cy + 4, color)
+            display.draw_line(cx, cy - 7, cx, cy + 2, NEON_LIME)
+        elif icon == 'compass':
+            # Large compass dial with two-tone needle
+            display.draw_rect(cx - 11, cy - 11, 22, 22, color, border_radius=11)
+            display.draw_rect(cx - 8, cy - 8, 16, 16, bg_color, border_radius=8)
+            display.draw_line(cx, cy - 7, cx - 4, cy, PINK)
+            display.draw_line(cx, cy - 7, cx + 4, cy, PINK)
+            display.draw_line(cx, cy + 7, cx - 4, cy, CYAN)
+            display.draw_line(cx, cy + 7, cx + 4, cy, CYAN)
+            display.draw_rect(cx - 1, cy - 1, 3, 3, TEXT_WHITE, border_radius=1)
+        elif icon == 'places':
+            # Large map pin
+            display.draw_rect(cx - 9, cy - 11, 18, 15, color, border_radius=8)
+            display.draw_rect(cx - 4, cy - 7, 8, 7, bg_color, border_radius=3)
+            display.draw_line(cx - 6, cy + 3, cx, cy + 12, color)
+            display.draw_line(cx + 6, cy + 3, cx, cy + 12, color)
+            display.draw_line(cx - 5, cy + 3, cx, cy + 11, color)
+            display.draw_line(cx + 5, cy + 3, cx, cy + 11, color)
+        elif icon == 'blackbox':
+            # Large waveform / tape recorder module
+            display.draw_rect(cx - 12, cy - 9, 24, 18, color, border_radius=5)
+            display.draw_rect(cx - 9, cy - 6, 18, 12, bg_color, border_radius=3)
+            display.draw_rect(cx - 6, cy - 3, 4, 4, PINK, border_radius=2)
+            display.draw_rect(cx + 2, cy - 3, 4, 4, NEON_LIME, border_radius=2)
+            display.draw_line(cx - 5, cy + 3, cx + 5, cy + 3, color)
+        elif icon == 'system':
+            # Large processor / system gear badge
+            display.draw_rect(cx - 8, cy - 8, 16, 16, color, border_radius=4)
+            display.draw_rect(cx - 4, cy - 4, 8, 8, bg_color, border_radius=2)
+            for offset in (-5, 0, 5):
+                display.draw_line(cx + offset, cy - 11, cx + offset, cy - 8, CYAN)
+                display.draw_line(cx + offset, cy + 8, cx + offset, cy + 11, CYAN)
+                display.draw_line(cx - 11, cy + offset, cx - 8, cy + offset, CYAN)
+                display.draw_line(cx + 8, cy + offset, cx + 11, cy + offset, CYAN)
+        else:
+            draw_icon(display, icon, cx, cy, color, bg_color=bg_color, large=False)
+        return
+
     if icon == 'ai':
         # Modern rounded speech bubble + twin neon spark dots
         display.draw_rect(cx - 8, cy - 7, 16, 12, color, border_radius=4)
@@ -180,40 +235,39 @@ def draw_tile(display, x: int, y: int, w: int, h: int,
               badge_color: Tuple[int, int, int] = GREEN,
               accent_color: Optional[Tuple[int, int, int]] = None):
     """
-    Renders a rounded Neon Horizon launcher tile with vector icon, title,
-    optional subtitle, and pill badge.
+    Renders a sleek Neon Horizon app launcher tile with enlarged vector icon,
+    crisp title, optional compact subtitle, and soft pill geometry.
     """
     bg = PANEL_ALT if pressed else (PANEL if focused else SURFACE)
     accent = accent_color or CYAN
-    border = NEON_LIME if pressed else (NEON_LIME if focused else EDGE)
-    display.draw_rect(x, y, w, h, bg, border_color=border, border_radius=9)
+    border = NEON_LIME if pressed else (CYAN if focused else None)
+    display.draw_rect(x, y, w, h, bg, border_color=border, border_radius=11)
 
-    # Top accent glow line inside card when focused
     if focused or pressed:
-        display.draw_rect(x + 12, y + 1, max(10, w - 24), 2, NEON_LIME if pressed else accent)
+        display.draw_rect(x + 16, y + 2, max(10, w - 32), 2, NEON_LIME if pressed else accent)
 
     icon_color = TEXT_WHITE if pressed else (NEON_LIME if focused else accent)
     cx = x + w // 2
     if icon_name:
-        draw_icon(display, icon_name, cx, y + 20, icon_color, bg_color=bg)
+        draw_icon(display, icon_name, cx, y + 20, icon_color, bg_color=bg, large=True)
 
     t_color = NEON_LIME if focused else TEXT_WHITE
     title_size = 'med' if _measure(display, title, 'med') <= w - 8 else 'small'
     tw = _measure(display, title, title_size)
     tx = x + max(3, (w - tw) // 2)
-    display.draw_text(tx, y + 36, display.fit_text(title, w - 6, title_size),
+    display.draw_text(tx, y + 38, display.fit_text(title, w - 6, title_size),
                       size=title_size, color=t_color)
 
     if subtitle:
         s_color = CYAN if focused else MUTED
         sw = _measure(display, subtitle, 'small')
         sx = x + max(3, (w - sw) // 2)
-        display.draw_text(sx, y + 51, display.fit_text(subtitle, w - 6, 'small'),
+        display.draw_text(sx, y + 53, display.fit_text(subtitle, w - 6, 'small'),
                           size='small', color=s_color)
 
     if badge:
         bw = _measure(display, badge, 'small') + 6
-        bx = x + w - bw - 4
-        display.draw_rect(bx, y + 4, bw, 11, badge_color, border_radius=4)
-        btxt = MIDNIGHT if badge_color == NEON_LIME or badge_color == GREEN else TEXT_WHITE
-        display.draw_text(bx + 3, y + 5, badge, size='small', color=btxt)
+        bx = x + w - bw - 5
+        display.draw_rect(bx, y + 5, bw, 11, badge_color, border_radius=4)
+        btxt = MIDNIGHT if badge_color in (NEON_LIME, GREEN) else TEXT_WHITE
+        display.draw_text(bx + 3, y + 6, badge, size='small', color=btxt)

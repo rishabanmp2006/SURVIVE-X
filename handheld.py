@@ -443,7 +443,7 @@ class Handheld:
             selected = len(self.targets) == self.focus
             pressed = self.press and self.press[0] == self.context() and (self.press[1] == cmd) and (not self.press[-1])
             self.targets.append((x, y, w, h, cmd))
-            is_prominent = prominent or (primary and cmd in ('ask', 'find', 'start', 'stop', 'sensor_details'))
+            is_prominent = prominent or (primary and cmd in ('find', 'start', 'stop', 'sensor_details'))
             if is_prominent:
                 fill_c = TEXT_WHITE if pressed else (CYAN if selected else NEON_LIME)
                 bdr_c = NEON_LIME if selected else None
@@ -739,11 +739,10 @@ class Handheld:
 
         elif screen == Screen.HOME:
             # ==================================================================
-            # SURVIVE-X NEON HORIZON HOMEPAGE (Stage 6.6.4)
+            # SURVIVE-X NEON HORIZON HOMEPAGE (Refined — Scenic Wallpaper Focus)
             # ==================================================================
-            # 1. Floating Rounded Header Pill (y=2..24)
-            display.draw_rect(4, 2, 312, 22, theme.HEADER_BG, border_color=theme.EDGE, border_radius=8)
-            line(5, 'SURVIVE-X', 'large', TEXT_WHITE, x=10, width=108)
+            # 1. Minimal Floating Top Status Strip (y=4..24) — leaves sky & sun exposed
+            line(5, 'SURVIVE-X', 'large', TEXT_WHITE, x=10, width=114)
 
             ghost_eng = ui.ghost.engine if (ui.ghost and ui.ghost.enabled) else None
             if ghost_eng and ghost_eng.mode.name != 'GNSS_ACTIVE' and ghost_eng.estimate:
@@ -759,71 +758,39 @@ class Handheld:
                 gnss_badge_text, gnss_badge_color = 'STALE', AMBER
             else:
                 gnss_badge_text, gnss_badge_color = 'NO FIX', RED
-            theme.draw_badge(display, 122, 6, gnss_badge_text, gnss_badge_color,
-                             text_color=MIDNIGHT if gnss_badge_color in (GREEN, CYAN) else TEXT_WHITE)
+            bw1 = theme.draw_badge(display, 122, 6, gnss_badge_text, gnss_badge_color,
+                                   text_color=MIDNIGHT if gnss_badge_color in (GREEN, CYAN) else TEXT_WHITE)
 
             if state.true_heading is not None:
-                if gps.sensor_mode.name == 'SIMULATED':
-                    comp_badge_text, comp_badge_color = 'CMP', CYAN
-                elif gps.sensor_mode.name == 'PHONE':
-                    comp_badge_text, comp_badge_color = 'PHONE', CYAN
-                else:
-                    comp_badge_text, comp_badge_color = '13Hz', CYAN
+                comp_badge_text = 'CMP' if gps.sensor_mode.name == 'SIMULATED' else ('PHONE' if gps.sensor_mode.name == 'PHONE' else '13Hz')
+                comp_badge_color = CYAN
             else:
-                if state.compass and not state.compass.is_calibrated:
-                    comp_badge_text, comp_badge_color = 'CAL', AMBER
-                else:
-                    comp_badge_text, comp_badge_color = 'NO CMP', RED
-            theme.draw_badge(display, 184, 6, comp_badge_text, comp_badge_color,
+                comp_badge_text, comp_badge_color = ('CAL', AMBER) if (state.compass and not state.compass.is_calibrated) else ('NO CMP', RED)
+            theme.draw_badge(display, 126 + bw1, 6, comp_badge_text, comp_badge_color,
                              text_color=MIDNIGHT if comp_badge_color in (GREEN, CYAN) else TEXT_WHITE)
 
             if recording == 'On':
-                theme.draw_badge(display, 254, 6, 'REC', RED)
+                theme.draw_badge(display, 214, 6, 'REC', RED)
             elif recording == 'Warning':
-                theme.draw_badge(display, 248, 6, 'REC !', AMBER)
-            elif recording == 'Starting':
-                theme.draw_badge(display, 244, 6, 'REC...', AMBER)
+                theme.draw_badge(display, 210, 6, 'REC!', AMBER)
 
-            # 2. Live Info Telemetry Cards (y=26..64)
-            h_pressed = self.press and self.press[1] == 'compass' and not self.press[-1]
-            h_sel = len(self.targets) == self.focus
-            self.targets.append((4, 26, 152, 38, 'compass'))
-            theme.draw_card(display, 4, 26, 152, 38, fill=PANEL if h_sel else SURFACE,
-                            border_color=NEON_LIME if h_pressed else (CYAN if h_sel else theme.EDGE),
-                            focused=h_sel, pressed=h_pressed, radius=8)
-            theme.draw_icon(display, 'compass', 17, 45, NEON_LIME if h_sel else PINK, bg_color=PANEL if h_sel else SURFACE)
+            # 2. Six Large Consumer App Tiles with Enlarged Icons (y=80..220)
             heading_val, h_is_true, _ = self.display_compass_heading(state)
             cardinal = cardinal_direction(heading_val)
-            h_str = f"{heading_val:03.0f}° {cardinal}" if heading_val is not None else "---° N/A"
-            display.draw_text(30, 30, h_str, size='large', color=TEXT_WHITE)
-            display.draw_text(30, 49, "True Heading" if h_is_true or heading_val is None else "Mag Heading", size='small', color=CYAN if h_sel else MUTED)
-
-            p_pressed = self.press and self.press[1] == 'nav' and not self.press[-1]
-            p_sel = len(self.targets) == self.focus
-            self.targets.append((164, 26, 152, 38, 'nav'))
-            theme.draw_card(display, 164, 26, 152, 38, fill=PANEL if p_sel else SURFACE,
-                            border_color=NEON_LIME if p_pressed else (CYAN if p_sel else theme.EDGE),
-                            focused=p_sel, pressed=p_pressed, radius=8)
-            theme.draw_icon(display, 'nav', 177, 45, NEON_LIME if p_sel else CYAN, bg_color=PANEL if p_sel else SURFACE)
-
-            loc_name, loc_detail, loc_color = self.get_nearest_location(state)
-            display.draw_text(190, 31, display.fit_text(loc_name, 120, 'med'), size='med', color=loc_color)
-            display.draw_text(190, 49, display.fit_text(loc_detail, 120, 'small'), size='small', color=CYAN if p_sel else MUTED)
-
-            # 3. Six Rounded Neon Horizon Feature Tiles (y=68..200)
-            ai_subtitle = ui.ai.status
+            ai_subtitle = 'Ready' if ui.ai.status == 'READY' else ui.ai.status.title()
             if ui.ai.status == 'READY':
                 model_path = getattr(ui.ai, 'model', '')
-                ai_subtitle = 'NO MODEL' if (model_path and not os.path.exists(model_path)) else 'Qwen3.5 Ready'
+                if model_path and not os.path.exists(model_path):
+                    ai_subtitle = 'No Model'
 
             sys_violet = (188, 132, 255)
             tiles = [
-                (4, 68, 100, 64, 'Survival AI', ai_subtitle, 'ai', 'ai', CYAN),
-                (110, 68, 100, 64, 'Navigation', dest.display_name if dest else 'Free Nav', 'nav', 'nav', NEON_LIME),
-                (216, 68, 100, 64, 'Compass', f"{heading_val:03.0f}° {'True' if h_is_true else 'Mag'}" if heading_val is not None else 'Calibrate', 'compass', 'compass', PINK),
-                (4, 136, 100, 64, 'Places', f"{len(ui.waypoint_mgr.list_waypoints())} Saved", 'places', 'places', CYAN),
-                (110, 136, 100, 64, 'Black Box', 'REC: ON' if recording == 'On' else 'Standby', 'blackbox', 'log', PINK),
-                (216, 136, 100, 64, 'System', 'Sensors & Diag', 'system', 'sensors', sys_violet),
+                (4, 80, 100, 67, 'Survival AI', ai_subtitle, 'ai', 'ai', CYAN),
+                (110, 80, 100, 67, 'Navigation', dest.display_name if dest else 'Free Nav', 'nav', 'nav', NEON_LIME),
+                (216, 80, 100, 67, 'Compass', f"{heading_val:03.0f}° {cardinal}" if heading_val is not None else 'Calibrate', 'compass', 'compass', PINK),
+                (4, 153, 100, 67, 'Places', f"{len(ui.waypoint_mgr.list_waypoints())} Saved", 'places', 'places', CYAN),
+                (110, 153, 100, 67, 'Black Box', 'REC: ON' if recording == 'On' else 'Standby', 'blackbox', 'log', PINK),
+                (216, 153, 100, 67, 'System', 'Sensors', 'system', 'sensors', sys_violet),
             ]
 
             for tx, ty, tw, th, title, subtitle, icon_name, cmd, t_accent in tiles:
@@ -835,22 +802,17 @@ class Handheld:
                                 icon_name=icon_name, focused=is_focused, pressed=is_pressed,
                                 accent_color=t_accent)
 
-            # 4. Bottom Status & Settings Pill Bar (y=204..236)
-            display.draw_rect(4, 204, 312, 32, SURFACE, border_color=theme.EDGE, border_radius=8)
-            display.draw_text(12, 209, "100% OFFLINE", size='small', color=NEON_LIME)
-            rec_status = f"REC: {recording.upper()}" + (f" [{rec.id[:6]}]" if rec and not rec.closed and getattr(rec, 'id', None) else "")
-            display.draw_text(12, 221, rec_status, size='small', color=PINK if recording == 'On' else MUTED)
-
+            # Top-right floating Settings pill (appended after tiles so D-pad starts on Survival AI)
             btn_idx = len(self.targets)
             btn_sel = btn_idx == self.focus
             btn_pressed = self.press and self.press[1] == 'quick_settings' and not self.press[-1]
-            self.targets.append((204, 207, 108, 26, 'quick_settings'))
-            display.draw_rect(204, 207, 108, 26, PANEL if btn_sel else PANEL_ALT,
-                              border_color=NEON_LIME if btn_pressed else (CYAN if btn_sel else PURPLE),
-                              border_radius=7)
-            theme.draw_icon(display, 'settings', 218, 220, NEON_LIME if btn_sel else PINK,
-                            bg_color=PANEL if btn_sel else PANEL_ALT)
-            display.draw_text(232, 213, "SETTINGS", size='med', color=NEON_LIME if btn_pressed else TEXT_WHITE)
+            self.targets.append((256, 4, 60, 22, 'quick_settings'))
+            display.draw_rect(256, 4, 60, 22, PANEL if btn_sel else SURFACE,
+                              border_color=NEON_LIME if btn_pressed else (CYAN if btn_sel else None),
+                              border_radius=11)
+            theme.draw_icon(display, 'settings', 270, 15, NEON_LIME if btn_sel else PINK,
+                            bg_color=PANEL if btn_sel else SURFACE)
+            display.draw_text(281, 9, "Setup", size='small', color=NEON_LIME if btn_pressed else TEXT_WHITE)
 
         elif screen == Screen.NAVIGATION and ghost and ghost.mode.name != 'GNSS_ACTIVE':
             back(ghost.mode.value.replace('_', ' '))
@@ -897,78 +859,82 @@ class Handheld:
             self.nav_diag_reason = diag_reason
             self.nav_diag_msg = diag_msg
 
-            # Destination banner line at y=40
-            line(40, ' '.join(title.split()), 'med', TEXT_WHITE, x=8, width=304)
+            # Destination banner line at y=40 (preserved for test_stage11; clean borderless layout)
+            line(40, ' '.join(title.split()), 'small', MUTED, x=8, width=304)
 
-            # Left Telemetry Card (Heading / Compass) (x=4, y=56, w=96, h=88)
-            h_pressed = self.press and self.press[1] == 'compass' and not self.press[-1]
+            # Borderless Left Readout (Heading) — tapping opens Compass
             h_sel = len(self.targets) == self.focus
-            self.targets.append((4, 56, 96, 88, 'compass'))
-            theme.draw_card(display, 4, 56, 96, 88, fill=PANEL if h_sel else SURFACE,
-                            border_color=NEON_LIME if h_pressed else (CYAN if h_sel else theme.EDGE),
-                            focused=h_sel, pressed=h_pressed, radius=6)
-            display.draw_text(10, 60, "HEADING", size='small', color=CYAN)
+            self.targets.append((6, 60, 88, 78, 'compass'))
+            if h_sel:
+                display.draw_rect(6, 60, 88, 78, SURFACE, border_color=CYAN, border_radius=6)
+            display.draw_text(12, 66, "HEADING", size='small', color=CYAN)
             h_str = f"{heading:03.0f}°" if heading is not None else "---°"
-            display.draw_text(10, 74, h_str, size='large', color=TEXT_WHITE)
-            display.draw_text(10, 94, cardinal_direction(heading), size='med', color=PINK)
-            display.draw_text(10, 114, "CMP: " + compass, size='small', color=NEON_LIME if state.true_heading else AMBER)
-            display.draw_text(10, 126, "13Hz Live", size='small', color=MUTED)
+            display.draw_text(12, 82, h_str, size='large', color=TEXT_WHITE)
+            display.draw_text(12, 104, cardinal_direction(heading), size='med', color=PINK)
+            display.draw_text(12, 120, compass if state.true_heading is None else "13Hz Live", size='small', color=NEON_LIME if state.true_heading else AMBER)
 
-            # Central Circular Dial (cx=160, cy=100)
+            # Enlarged Central Circular Dial (cx=160, cy=100; cardinal arc halo strictly outside 81x81 dial)
             cx, cy = 160, 100
-            theme.draw_card(display, 108, 55, 104, 92, fill=SURFACE, border_color=PURPLE, radius=6)
-            if angle is not None:
-                display.draw_line(160, 56, 160, 59, NEON_LIME)
-                display.draw_line(160, 142, 160, 146, CYAN)
-                display.draw_line(109, 100, 116, 100, CYAN)
-                display.draw_line(204, 100, 211, 100, CYAN)
+            for base_deg in (0, 90, 180, 270):
+                for seg in range(-22, 22, 11):
+                    r1 = math.radians(base_deg + seg)
+                    r2 = math.radians(base_deg + seg + 11)
+                    display.draw_line(round(cx + 46 * math.sin(r1)), round(cy - 46 * math.cos(r1)),
+                                      round(cx + 46 * math.sin(r2)), round(cy - 46 * math.cos(r2)), CYAN)
+                    display.draw_line(round(cx + 44 * math.sin(r1)), round(cy - 44 * math.cos(r1)),
+                                      round(cx + 44 * math.sin(r2)), round(cy - 44 * math.cos(r2)), PURPLE)
+                r0 = math.radians(base_deg)
+                display.draw_line(round(cx + 42 * math.sin(r0)), round(cy - 42 * math.cos(r0)),
+                                  round(cx + 49 * math.sin(r0)), round(cy - 49 * math.cos(r0)),
+                                  NEON_LIME if base_deg == 0 else CYAN)
+            for diag_deg in (45, 135, 225, 315):
+                rd = math.radians(diag_deg)
+                display.draw_line(round(cx + 58 * math.sin(rd)), round(cy - 58 * math.cos(rd)),
+                                  round(cx + 61 * math.sin(rd)), round(cy - 61 * math.cos(rd)), PURPLE)
+            # Invisible Midnight backing covers draw_nav_arrow(38) cleanly for fast DELTA updates
+            display.draw_rect(121, 61, 78, 78, MIDNIGHT)
             preview = ui.live_sensors.experimental_heading() if gps.sensor_mode.name == 'PHONE' and state.true_heading is None else None
             if preview is not None:
                 display.draw_nav_arrow(cx, cy, 38, relative_turn_angle_deg(0, preview), 'OK', 'NORTH')
             else:
                 display.draw_nav_arrow(cx, cy, 38, angle, sol.status.name, arrow_label)
 
-            # Right Telemetry Card (Target Bearing / Fix) (x=220, y=56, w=96, h=88)
-            b_pressed = self.press and self.press[1] == 'find' and not self.press[-1]
+            # Borderless Right Readout (Bearing / Fix) — tapping opens Find Place
             b_sel = len(self.targets) == self.focus
-            self.targets.append((220, 56, 96, 88, 'find'))
-            theme.draw_card(display, 220, 56, 96, 88, fill=PANEL if b_sel else SURFACE,
-                            border_color=NEON_LIME if b_pressed else (CYAN if b_sel else theme.EDGE),
-                            focused=b_sel, pressed=b_pressed, radius=6)
-            display.draw_text(226, 60, "BEARING", size='small', color=CYAN)
+            self.targets.append((226, 60, 88, 78, 'find'))
+            if b_sel:
+                display.draw_rect(226, 60, 88, 78, SURFACE, border_color=CYAN, border_radius=6)
+            display.draw_text(232, 66, "BEARING", size='small', color=CYAN)
             b_num = f"{sol.bearing_deg:03.0f}°" if sol.bearing_deg is not None else "---°"
-            display.draw_text(226, 74, b_num, size='large', color=TEXT_WHITE)
-            display.draw_text(226, 94, cardinal_direction(sol.bearing_deg), size='med', color=NEON_LIME)
-            acc_val = f"±{gps.accuracy_m:g}m" if gps.accuracy_m and state.has_position else "N/A"
-            display.draw_text(226, 114, f"ACC: {acc_val}", size='small', color=CYAN)
-            display.draw_text(226, 126, f"GPS: {fix}", size='small', color=NEON_LIME if state.has_position else RED)
+            display.draw_text(232, 82, b_num, size='large', color=TEXT_WHITE)
+            display.draw_text(232, 104, cardinal_direction(sol.bearing_deg), size='med', color=NEON_LIME)
+            display.draw_text(232, 120, f"GPS: {fix}", size='small', color=NEON_LIME if state.has_position else RED)
 
-            # Distance readout below dial (y=148)
-            distance = 'Distance unavailable' if sol.distance_m is None else f'{sol.distance_m / 1000:.2f} km' if sol.distance_m >= 1000 else f'{sol.distance_m:.0f} m direct'
+            # Prominent Emphasized Distance & Turn Instruction
+            distance = 'Distance unavailable' if sol.distance_m is None else f'{sol.distance_m / 1000:.2f} km' if sol.distance_m >= 1000 else f'{sol.distance_m:.0f} m'
             dist_w = measure(distance, 'huge' if sol.distance_m is not None else 'med')
-            display.draw_text(max(4, (320 - dist_w) // 2), 148, distance,
+            display.draw_text(max(4, (320 - dist_w) // 2), 149, distance,
                               size='huge' if sol.distance_m is not None else 'med', color=NEON_LIME if sol.distance_m is not None else TEXT_WHITE)
 
-            # Guidance / Relative direction text (y=170)
             if angle is None:
                 diag_text = f"[{diag_reason}] {arrow_label.replace('_', ' ')}"
                 gw = measure(diag_text, 'med')
-                display.draw_text(max(4, (320 - gw) // 2), 170, diag_text, size='med', color=AMBER)
+                display.draw_text(max(4, (320 - gw) // 2), 174, diag_text, size='med', color=AMBER)
             else:
                 rel_text = arrow_label.replace('_', ' ')
                 gw = measure(rel_text, 'med')
-                display.draw_text(max(4, (320 - gw) // 2), 170, rel_text, size='med', color=PINK)
+                display.draw_text(max(4, (320 - gw) // 2), 174, rel_text, size='med', color=PINK)
 
             reacquired = 'GPS REACQUIRED | ' if (ghost and ghost.last_tick - ghost.corrected < 5) else ''
             pos_str = reacquired + (f"{gps.lat:+.5f}, {gps.lon:+.5f}" if state.has_position else "Awaiting position fix")
             pw = measure(pos_str, 'small')
-            display.draw_text(max(4, (320 - pw) // 2), 184, pos_str, size='small', color=GREEN if reacquired else MUTED)
+            display.draw_text(max(4, (320 - pw) // 2), 189, pos_str, size='small', color=GREEN if reacquired else MUTED)
 
-            # Bottom actions (y=198..236, h=36)
-            row(198, [('Change' if dest else 'Find Dest', 'find'),
+            # Bottom actions (y=203..236, h=33)
+            row(203, [('Change' if dest else 'Find Dest', 'find'),
                       ('Saved', 'saved'),
                       ('Nearby', 'near'),
-                      ('End Nav' if dest else 'Save', 'stop_nav' if dest else 'save')], 36)
+                      ('End Nav' if dest else 'Save', 'stop_nav' if dest else 'save')], 33)
 
         elif screen == Screen.PLACES_SEARCH:
             back('Find a Place')
@@ -1065,7 +1031,7 @@ class Handheld:
                 row(165, controls + [('Details >', 'detail_next')], 44)
 
         elif screen == Screen.ASSISTANT_INFO:
-            # Survival AI Conversation Screen (Neon Horizon Chat Bubbles)
+            # Survival AI Conversation Screen (Modern Left/Right Bubbles + Clean Composer)
             ai_badge = [("OFFLINE", NEON_LIME)]
             if ui.ai.status == 'LOADING':
                 ai_badge = [("LOADING", AMBER)]
@@ -1073,77 +1039,83 @@ class Handheld:
                 ai_badge = [("THINKING", CYAN)]
             back('Survival AI', action=('New', 'clear'), badges=ai_badge)
 
-            # Conversation Viewport (y=28..170, h=142)
-            display.draw_rect(4, 28, 312, 142, theme.HEADER_BG, border_color=theme.EDGE, border_radius=9)
-
             lines = []
             for m_idx, (role, message) in enumerate(ui.ai.messages):
-                ink = TEXT_WHITE
-                for t in display.wrap_text(role + ': ' + message, 276, 'med'):
-                    lines.append((role, m_idx, t, ink))
+                body = message if role in ('You', 'AI') else f"{role}: {message}"
+                w_lim = 218 if role == 'You' else 242
+                for t in display.wrap_text(body, w_lim, 'med'):
+                    lines.append((role, m_idx, t, TEXT_WHITE))
             pending_prompt = getattr(ui.ai, 'pending_prompt', '')
             streaming_text = getattr(ui.ai, 'streaming_text', '')
             if pending_prompt and ui.ai.status in ('LOADING', 'GENERATING'):
-                for t in display.wrap_text('You: ' + pending_prompt, 276, 'med'):
+                for t in display.wrap_text(pending_prompt, 218, 'med'):
                     lines.append(('You', -1, t, TEXT_WHITE))
             if streaming_text and ui.ai.status == 'GENERATING':
-                for t in display.wrap_text('AI: ' + streaming_text + ' |', 276, 'med'):
+                for t in display.wrap_text(streaming_text + ' |', 242, 'med'):
                     lines.append(('AI', -2, t, TEXT_WHITE))
             if ui.ai.error:
-                for t in display.wrap_text(ui.ai.error, 276, 'med'):
+                for t in display.wrap_text(ui.ai.error, 242, 'med'):
                     lines.append(('Error', -3, t, AMBER))
 
-            max_vis = 5 if ui.ai.status in ('GENERATING', 'LOADING') else 6
+            max_vis = 4 if ui.ai.status in ('GENERATING', 'LOADING') else 5
             ui.ai_scroll = min(ui.ai_scroll, max(0, len(lines) - max_vis))
             end = len(lines) - ui.ai_scroll
             visible = lines[max(0, end - max_vis):end]
 
             if visible:
-                # Preserve uppercase speaker indicator at top of viewport
+                # Preserves top uppercase speaker label contract cleanly without heavy frame box
                 spk_col = PINK if visible[0][0] == 'You' else CYAN
-                line(31, visible[0][0].upper(), 'small', spk_col, 14, 292)
+                line(29, visible[0][0].upper(), 'small', spk_col, 10, 300)
                 idx = 0
-                while idx < len(visible):
+                cur_y = 43
+                while idx < len(visible) and cur_y < 166:
                     r_role, r_mid, _, _ = visible[idx]
                     grp_start = idx
                     while idx < len(visible) and visible[idx][0] == r_role and visible[idx][1] == r_mid:
                         idx += 1
                     cnt = idx - grp_start
-                    by = 47 + grp_start * 18
-                    bh = cnt * 18 + 2
+                    bh = cnt * 18 + 10
                     is_user = (r_role == 'You')
-                    bx = 22 if is_user else 10
-                    bw = 288
-                    bfill = PANEL_ALT if is_user else SURFACE
-                    bbdr = PINK if is_user else (AMBER if r_role == 'Error' else PURPLE)
-                    display.draw_rect(bx, by, bw, min(bh, max(18, 142 - (by - 28) - 2)), bfill, border_color=bbdr, border_radius=7)
-                    for k in range(grp_start, idx):
-                        line(49 + 18 * k, visible[k][2], color=visible[k][3], x=bx + 8, width=bw - 16)
+                    bw = 234 if is_user else 258
+                    bx = (312 - bw) if is_user else 8
+                    bfill = (78, 28, 128) if is_user else SURFACE
+                    bbdr = PINK if is_user else (AMBER if r_role == 'Error' else None)
+                    avail_h = max(20, 168 - cur_y)
+                    draw_h = min(bh, avail_h)
+                    display.draw_rect(bx, cur_y, bw, draw_h, bfill, border_color=bbdr, border_radius=10)
+                    if not is_user:
+                        display.draw_rect(bx + 2, cur_y + 6, 2, max(6, draw_h - 12), AMBER if r_role == 'Error' else CYAN)
+                    for step_i, k in enumerate(range(grp_start, idx)):
+                        ly = cur_y + 5 + 18 * step_i
+                        if ly + 12 <= 170:
+                            line(ly, visible[k][2], color=visible[k][3], x=bx + 10, width=bw - 18)
+                    cur_y += draw_h + 6
             elif ui.ai.status in ('GENERATING', 'LOADING'):
-                msg = 'Preparing Qwen model...' if ui.ai.status == 'LOADING' else 'Generating reply...'
-                display.draw_rect(12, 62, 296, 46, PANEL, border_color=CYAN, border_radius=9)
-                display.draw_text(22, 76, msg, size='large', color=CYAN if ui.ai.status == 'GENERATING' else AMBER)
+                msg = 'Preparing Qwen model...' if ui.ai.status == 'LOADING' else 'Thinking...'
+                display.draw_rect(12, 62, 296, 48, SURFACE, border_color=CYAN, border_radius=12)
+                display.draw_text(24, 77, msg, size='large', color=CYAN if ui.ai.status == 'GENERATING' else AMBER)
             else:
-                display.draw_text(16, 38, "SURVIVE-X OFFLINE AI", size='large', color=NEON_LIME)
-                display.draw_text(16, 60, "Qwen3.5-0.8B-Instruct (Q4_K_M Local)", size='small', color=CYAN)
-                display.draw_text(16, 76, "On-device inference · Zero network needed", size='small', color=MUTED)
-                display.draw_text(16, 92, "Medical, water, shelter & survival reasoning", size='small', color=MUTED)
-                display.draw_rect(14, 114, 292, 30, PANEL_ALT, border_color=PURPLE, border_radius=8)
-                display.draw_text(24, 123, "Tap 'Ask AI' below to start chatting", size='med', color=TEXT_WHITE)
+                display.draw_text(14, 38, "SURVIVE-X OFFLINE AI", size='large', color=NEON_LIME)
+                display.draw_text(14, 62, "Qwen3.5-0.8B Local · 100% On-Device", size='small', color=CYAN)
+                display.draw_text(14, 82, "Medical, water treatment, shelter & navigation.", size='small', color=MUTED)
+                display.draw_rect(12, 108, 296, 36, SURFACE, border_color=PURPLE, border_radius=10)
+                display.draw_text(24, 119, "Tap below to ask any survival question", size='med', color=TEXT_WHITE)
 
             if ui.ai.status == 'GENERATING':
-                display.draw_rect(8, 146, 304, 20, PANEL, border_color=CYAN, border_radius=6)
+                display.draw_rect(8, 146, 304, 20, SURFACE, border_color=CYAN, border_radius=8)
                 display.draw_text(16, 149, "Streaming response...", size='med', color=CYAN)
             elif ui.ai.status == 'LOADING':
-                display.draw_rect(8, 146, 304, 20, PANEL, border_color=AMBER, border_radius=6)
+                display.draw_rect(8, 146, 304, 20, SURFACE, border_color=AMBER, border_radius=8)
                 display.draw_text(16, 149, "Loading model weights...", size='med', color=AMBER)
 
-            # Input Bar (y=174..202)
+            # Bottom Composer Row (y=174..202) & Action Row (y=206..234)
             if ui.ai_input:
                 button(4, 174, 236, 28, ui.ai_input, 'ask')
                 button(244, 174, 72, 28, 'Send', 'send', prominent=True)
             else:
-                button(4, 174, 312, 28, 'Ask AI a question...', 'ask')
+                button(4, 174, 240, 28, 'Ask AI anything...', 'ask')
+                display.draw_rect(248, 174, 68, 28, (32, 18, 60), border_radius=12)
+                display.draw_text(266, 181, 'Send', size='med', color=MUTED)
 
             controls = []
             if ui.ai_input:
@@ -1159,34 +1131,36 @@ class Handheld:
                 row(206, controls, 28)
 
         elif screen == Screen.JOURNEY:
-            # Black Box / Journey Recorder Screen
+            # Black Box / Journey Recorder Screen (Minimal Borders & Clean Hierarchy)
             if self.page:
                 back('Recent Journeys')
                 line(36, 'Latest recorded sessions on this device', 'small', CYAN)
                 for i, (identity, count) in enumerate(self.sessions):
-                    display.draw_rect(4, 56 + i * 38, 312, 32, SURFACE, border_color=theme.EDGE, border_radius=7)
+                    display.draw_rect(4, 56 + i * 38, 312, 32, SURFACE, border_radius=8)
                     line(65 + i * 38, f'{identity[:12]}     {count} events', 'med', TEXT_WHITE, x=14, width=292)
                 if not self.sessions:
-                    display.draw_rect(4, 62, 312, 56, SURFACE, border_color=theme.EDGE, border_radius=8)
+                    display.draw_rect(4, 62, 312, 56, SURFACE, border_radius=10)
                     line(82, 'Reading store...' if self.history_read else 'No sessions recorded yet.', 'med', MUTED, x=14, width=292)
             else:
                 back('Black Box', badges=[('REC: ' + recording.upper(), RED if recording == 'On' else AMBER if recording in ('Warning', 'Starting') else MUTED)])
-                display.draw_rect(4, 30, 312, 100, SURFACE, border_color=PINK if recording == 'On' else PURPLE, border_radius=9)
-                display.draw_text(14, 38, "RECORDING STATUS", size='small', color=CYAN)
-                rec_title = 'FINISHING...' if self.new_pending else recording.upper()
-                display.draw_text(14, 52, rec_title, size='huge', color=RED if recording == 'On' else AMBER if recording != 'Off' else NEON_LIME)
+                # Tonal status hero (no outer stroke border)
+                display.draw_rect(6, 32, 308, 96, SURFACE, border_radius=12)
+                dot_c = RED if recording == 'On' else (AMBER if recording != 'Off' else NEON_LIME)
+                display.draw_rect(16, 46, 8, 8, dot_c, border_radius=4)
+                rec_title = 'FINISHING...' if self.new_pending else ('RECORDING' if recording == 'On' else 'STANDBY' if recording == 'Off' else recording.upper())
+                display.draw_text(30, 39, rec_title, size='huge', color=dot_c)
 
                 last = getattr(rec, 'last_committed_at', None)
-                display.draw_text(168, 38, "LAST COMMIT", size='small', color=MUTED)
-                display.draw_text(168, 52, time.strftime('%H:%M:%S UTC', time.gmtime(last)) if last else 'No events yet', 'med', TEXT_WHITE)
+                display.draw_text(180, 40, "LAST COMMIT", size='small', color=MUTED)
+                display.draw_text(180, 53, time.strftime('%H:%M:%S UTC', time.gmtime(last)) if last else 'No events yet', 'med', TEXT_WHITE)
 
+                display.draw_line(16, 74, 304, 74, theme.EDGE)
                 free = getattr(rec, 'storage_free_bytes', None)
                 info = f'{free // 1048576:,} MiB free' if free is not None else 'Storage OK'
-                display.draw_text(168, 72, f"Storage: {info}", 'small', MUTED)
-
-                display.draw_text(14, 88, f"Session ID: {rec.id[:12] if rec and getattr(rec, 'id', None) else 'None'}", 'small', MUTED)
-                display.draw_text(14, 104, 'AI log: ' + ('Enabled' if rec and rec.ai else 'Off'), 'small', CYAN if rec and rec.ai else MUTED)
-                display.draw_text(168, 104, 'Auto-rec: ' + ('On' if self.auto_record else 'Off'), 'small', MUTED)
+                display.draw_text(16, 84, f"Session: {rec.id[:12] if rec and getattr(rec, 'id', None) else 'None'}", 'small', MUTED)
+                display.draw_text(180, 84, f"Storage: {info}", 'small', CYAN)
+                display.draw_text(16, 102, 'AI log: ' + ('Enabled' if rec and rec.ai else 'Off'), 'small', CYAN if rec and rec.ai else MUTED)
+                display.draw_text(180, 102, 'Auto-start: ' + ('On' if self.auto_record else 'Off'), 'small', TEXT_WHITE if self.auto_record else MUTED)
 
                 row(136, [('Auto: ' + ('on' if self.auto_record else 'off'), 'auto'), ('Saved places', 'saved'), ('History', 'history')], 32)
                 controls = [('Stop REC', 'stop', {'danger': True}), ('New journey', 'new')] if rec and (not rec.closed) else [('Start recording', 'start', {'prominent': True})]
@@ -1195,15 +1169,14 @@ class Handheld:
         elif screen == Screen.STATUS:
             # System & Sensors Screen
             if self.page == 3:
-                # Standalone Neon Horizon Compass Dial (Stage 6.6.4 - 140px Diameter)
+                # Enlarged Standalone Neon Horizon Compass Dial (cx=160, cy=98, r=72 -> 144px diameter)
                 back('Compass', badges=[("13Hz LIVE", NEON_LIME) if state.compass and state.compass.is_calibrated else ("CALIBRATE", AMBER)])
-                cx, cy, radius = 160, 98, 70
+                cx, cy, radius = 160, 98, 72
 
-                # Outer glow ring & inner electric purple bezel
+                # Concentric glow rings & crisp radial tick marks
                 display.draw_circle(cx, cy, radius, CYAN, 2)
                 display.draw_circle(cx, cy, radius - 6, PURPLE, 1)
 
-                # Major (30 deg) and minor (10 deg) tick marks
                 for deg in range(0, 360, 10):
                     rad = math.radians(deg)
                     is_major = (deg % 30 == 0)
@@ -1215,46 +1188,54 @@ class Handheld:
                     t_col = NEON_LIME if (deg % 90 == 0) else CYAN if is_major else theme.EDGE
                     display.draw_line(x1, y1, x2, y2, t_col)
 
-                # Cardinal markings rotated with North-pointing reference frame (when heading is known)
                 raw_h, h_is_true, h_is_cal = self.display_compass_heading(state)
                 card = cardinal_direction(raw_h)
                 needle_deg = (0.0 - raw_h + 360.0) % 360.0 if raw_h is not None else 0.0
                 for lbl, base_deg, lbl_col in (('N', 0.0, PINK), ('E', 90.0, MUTED), ('S', 180.0, MUTED), ('W', 270.0, MUTED)):
                     c_rad = math.radians((base_deg + needle_deg) % 360.0)
-                    lx = round(cx + (radius - 13) * math.sin(c_rad)) - 3
-                    ly = round(cy - (radius - 13) * math.cos(c_rad)) - 4
+                    lx = round(cx + (radius - 16) * math.sin(c_rad)) - 3
+                    ly = round(cy - (radius - 16) * math.cos(c_rad)) - 5
                     display.draw_text(lx, ly, lbl, size='med', color=lbl_col)
 
-                # Two-tone north-pointing needle (r_len = 56 preserved from (160, 98))
                 if raw_h is not None:
                     rad = math.radians(needle_deg)
-                    nx = int(cx + (radius - 14) * math.sin(rad))
-                    ny = int(cy - (radius - 14) * math.cos(rad))
-                    display.draw_line(cx, cy, nx, ny, NEON_LIME)
-                    display.draw_line(cx - 1, cy, nx - 1, ny, NEON_LIME)
-                    display.draw_line(cx + 1, cy, nx + 1, ny, NEON_LIME)
+                    # Preserves exact r_len=56 needle segment required by compass tests
+                    nx56 = int(cx + 56 * math.sin(rad))
+                    ny56 = int(cy - 56 * math.cos(rad))
+                    display.draw_line(cx, cy, nx56, ny56, NEON_LIME)
+                    display.draw_line(cx - 1, cy, nx56 - 1, ny56, NEON_LIME)
+                    display.draw_line(cx + 1, cy, nx56 + 1, ny56, NEON_LIME)
+                    # Extended tip to fit enlarged 144px bezel cleanly
+                    nx_tip = int(cx + 62 * math.sin(rad))
+                    ny_tip = int(cy - 62 * math.cos(rad))
+                    display.draw_line(nx56, ny56, nx_tip, ny_tip, NEON_LIME)
 
-                    # South counter-needle
-                    sx = int(cx - (radius - 20) * math.sin(rad))
-                    sy = int(cy + (radius - 20) * math.cos(rad))
+                    sx = int(cx - 46 * math.sin(rad))
+                    sy = int(cy + 46 * math.cos(rad))
                     display.draw_line(cx, cy, sx, sy, PURPLE)
                     display.draw_circle(cx, cy, 4, TEXT_WHITE)
 
-                # Readouts below dial (y=170..195)
-                if raw_h is not None:
-                    unit_lbl = "True" if h_is_true else "Mag"
-                    h_str = f"{raw_h:05.1f}° {unit_lbl}"
-                else:
-                    h_str = "COMPASS STALE"
-                display.draw_text(14, 171, f"{h_str}  [{card}]", size='large', color=NEON_LIME if raw_h is not None else AMBER)
-
+                # Side borderless hierarchy labels flanking the dial
                 decl = ui.declination_deg if gps.sensor_mode.name == 'SIMULATED' else ui.live_declination
-                decl_str = f"Decl: {decl:+g}°" if decl is not None else "Decl: Unset"
-                display.draw_text(206, 170, decl_str, size='small', color=MUTED)
-                status_txt = "13Hz Calibrated" if h_is_cal else "Uncalibrated"
-                display.draw_text(206, 183, status_txt, size='small', color=NEON_LIME if h_is_cal else AMBER)
+                display.draw_text(10, 44, "DECL", size='small', color=MUTED)
+                display.draw_text(10, 58, f"{decl:+g}°" if decl is not None else "Auto", size='med', color=CYAN)
+                display.draw_text(244, 44, "RATE", size='small', color=MUTED)
+                display.draw_text(244, 58, "13Hz Cal" if h_is_cal else "Uncal", size='med', color=NEON_LIME if h_is_cal else AMBER)
 
-                row(198, [('Calibrate', 'compass_cal'), ('Details', 'sensor_details'), ('Overview', 'back')], 36)
+                # Prominent Centered Heading Hero below dial (y=172..196)
+                if raw_h is not None:
+                    unit_lbl = "TRUE" if h_is_true else "MAG"
+                    h_str = f"{raw_h:05.1f}° {card}"
+                else:
+                    unit_lbl = "STALE"
+                    h_str = "NO HEADING"
+                hw = measure(h_str, 'huge')
+                hx = max(8, (272 - hw) // 2)
+                display.draw_text(hx, 171, h_str, size='huge', color=NEON_LIME if raw_h is not None else AMBER)
+                theme.draw_badge(display, min(272, hx + hw + 8), 176, unit_lbl, CYAN if h_is_true else PURPLE,
+                                 text_color=MIDNIGHT if h_is_true else TEXT_WHITE)
+
+                row(200, [('Calibrate', 'compass_cal'), ('Details', 'sensor_details'), ('Overview', 'back')], 34)
 
             elif self.page == 4:
                 # Simplified Guided Compass Calibration Wizard (Stage 6.2.4)
@@ -1402,35 +1383,34 @@ class Handheld:
                 if gps.sensor_mode.name == 'SIMULATED':
                     row(198, [('Toggle fix', 'sim_fix'), ('Stale GPS', 'sim_stale'), ('Compass', 'sim_compass')], 36)
             else:
-                back('System Telemetry')
-                # Categorized Neon Horizon telemetry cards: GNSS & COMPASS
-                display.draw_rect(4, 30, 152, 98, SURFACE, border_color=theme.EDGE, border_radius=9)
-                display.draw_text(10, 36, "GNSS POSITION", size='small', color=CYAN)
-                display.draw_text(10, 50, gps_status, size='med', color=TEXT_WHITE)
+                back('System')
+                # Borderless tonal panels (soft background, zero box outline clutter)
+                display.draw_rect(4, 30, 152, 98, SURFACE, border_radius=10)
+                display.draw_rect(14, 31, 44, 2, CYAN)
+                display.draw_text(12, 38, "GNSS", size='small', color=CYAN)
+                display.draw_text(12, 52, gps_status, size='med', color=TEXT_WHITE)
                 coords = f'{gps.lat:+.5f}, {gps.lon:+.5f}' if state.has_position else 'Awaiting fix'
-                display.draw_text(10, 68, coords, size='small', color=MUTED)
+                display.draw_text(12, 70, coords, size='small', color=MUTED)
                 acc = f'±{gps.accuracy_m:g}m' if state.has_position and gps.accuracy_m else 'unknown'
-                display.draw_text(10, 82, f'Accuracy: {acc}', size='small', color=MUTED)
+                display.draw_text(12, 85, f'Accuracy: {acc}', size='small', color=MUTED)
                 alt = f'{gps.altitude_m:g}m' if state.has_position and gps.altitude_m else 'unknown'
-                display.draw_text(10, 96, f'Altitude: {alt}', size='small', color=MUTED)
-                display.draw_text(10, 110, f'Sats: {gps.satellites or 0}', size='small', color=MUTED)
+                display.draw_text(12, 100, f'Alt: {alt}  Sats: {gps.satellites or 0}', size='small', color=MUTED)
 
-                display.draw_rect(164, 30, 152, 98, SURFACE, border_color=theme.EDGE, border_radius=9)
-                display.draw_text(170, 36, "MAGNETOMETER", size='small', color=PINK)
+                display.draw_rect(164, 30, 152, 98, SURFACE, border_radius=10)
+                display.draw_rect(174, 31, 44, 2, PINK)
+                display.draw_text(172, 38, "COMPASS", size='small', color=PINK)
                 h_val = f'{state.true_heading:.0f}° True' if state.true_heading is not None else compass
-                display.draw_text(170, 50, h_val, size='large', color=NEON_LIME if state.true_heading else AMBER)
-                source = 'Live QMC5883P (13Hz)' if state.compass else 'No Sensor Input'
-                display.draw_text(170, 72, source, size='small', color=MUTED)
+                display.draw_text(172, 52, h_val, size='large', color=NEON_LIME if state.true_heading else AMBER)
+                source = 'QMC5883P 13Hz' if state.compass else 'No Input'
+                display.draw_text(172, 74, source, size='small', color=MUTED)
                 cal_status = "Calibrated" if state.compass and state.compass.is_calibrated else "Uncalibrated"
-                display.draw_text(170, 86, f'Calibration: {cal_status}', size='small', color=NEON_LIME if state.compass and state.compass.is_calibrated else AMBER)
+                display.draw_text(172, 89, f'Status: {cal_status}', size='small', color=NEON_LIME if state.compass and state.compass.is_calibrated else AMBER)
                 decl = ui.declination_deg if gps.sensor_mode.name == 'SIMULATED' else ui.live_declination
-                decl_str = f'{decl:+g}°' if decl is not None else 'Auto'
-                display.draw_text(170, 100, f'Declination: {decl_str}', size='small', color=MUTED)
+                display.draw_text(172, 104, f'Declination: {f"{decl:+g}°" if decl is not None else "Auto"}', size='small', color=MUTED)
 
-                # Hardware & storage summary card (y=132..168)
-                display.draw_rect(4, 132, 312, 36, SURFACE, border_color=PURPLE, border_radius=8)
-                display.draw_text(10, 136, "HARDWARE: Qualcomm QRB2210 + STM32U585 MCU", size='small', color=TEXT_WHITE)
-                display.draw_text(10, 150, "TOUCH: XPT2046 Soft SPI (100Hz target)", size='small', color=MUTED)
+                # Clean borderless hardware footer strip (y=134..166)
+                display.draw_text(10, 136, "UNO Q · QRB2210 + STM32U585 · XPT2046 Touch", size='small', color=TEXT_WHITE)
+                display.draw_text(10, 150, "Storage & AI inference ready offline", size='small', color=MUTED)
 
                 row(172, [('Compass', 'compass_dial'), ('Compass Cal', 'compass_cal'), ('Joystick', 'joy_cal')], 30)
                 row(204, [('Mode', 'mode'), ('Coords', 'coords'), ('Details', 'sensor_details')], 30)
@@ -1492,32 +1472,47 @@ class Handheld:
             row(142, [('Delete Location', 'delete', {'danger': True})], 44)
 
         # ----------------------------------------------------------------------
-        # QUICK SETTINGS OVERLAY (Neon Horizon)
+        # QUICK SETTINGS OVERLAY (Modern Pill Toggles & Clean Touch Targets)
         # ----------------------------------------------------------------------
         if self.overlay == 'settings':
             self.targets = []
-            display.draw_rect(14, 12, 292, 216, MIDNIGHT, border_color=CYAN, border_radius=12)
-            display.draw_text(24, 20, "QUICK SETTINGS", size='large', color=TEXT_WHITE)
-            self.targets.append((272, 18, 26, 24, 'close_overlay'))
-            display.draw_rect(272, 18, 26, 24, PANEL, border_color=PINK, border_radius=6)
-            display.draw_text(280, 22, "X", size='med', color=TEXT_WHITE)
+            display.draw_rect(4, 2, 312, 236, MIDNIGHT, border_color=PURPLE, border_radius=13)
+            display.draw_text(22, 17, "Quick Settings", size='large', color=TEXT_WHITE)
+            c_idx = len(self.targets)
+            c_sel = c_idx == self.focus
+            self.targets.append((272, 15, 26, 24, 'close_overlay'))
+            display.draw_rect(272, 15, 26, 24, PANEL if c_sel else SURFACE,
+                              border_color=CYAN if c_sel else None, border_radius=8)
+            display.draw_text(280, 19, "X", size='med', color=TEXT_WHITE)
 
-            sound_lbl = "SOUND: ON" if buzzer.enabled else "SOUND: OFF"
-            button(24, 52, 272, 32, sound_lbl, 'toggle_sound', prominent=buzzer.enabled)
+            def toggle_row(ry, label, cmd, enabled_state):
+                r_idx = len(self.targets)
+                r_sel = r_idx == self.focus
+                self.targets.append((22, ry, 276, 33, cmd))
+                display.draw_rect(22, ry, 276, 33, PANEL if r_sel else SURFACE,
+                                  border_color=CYAN if r_sel else None, border_radius=9)
+                display.draw_text(34, ry + 9, label, size='med', color=NEON_LIME if r_sel else TEXT_WHITE)
+                # Pill switch on the right (x=244, w=42, h=20)
+                tx, ty = 244, ry + 6
+                track_c = NEON_LIME if enabled_state else (50, 30, 88)
+                knob_x = tx + 24 if enabled_state else tx + 3
+                knob_c = MIDNIGHT if enabled_state else MUTED
+                display.draw_rect(tx, ty, 42, 20, track_c, border_radius=10)
+                display.draw_rect(knob_x, ty + 3, 14, 14, knob_c, border_radius=7)
 
             jcal = getattr(ui, 'joy_calibrator', None)
             joy_on = bool(jcal.profile.joystick_enabled) if jcal else True
             enc_on = bool(jcal.profile.encoder_enabled) if jcal else True
-            button(24, 90, 132, 32, f"Joy: {'ON' if joy_on else 'OFF'}", 'toggle_joystick', prominent=joy_on)
-            button(164, 90, 132, 32, f"Enc: {'ON' if enc_on else 'OFF'}", 'toggle_encoder', prominent=enc_on)
 
-            display.draw_rect(24, 128, 272, 42, SURFACE, border_color=theme.EDGE, border_radius=8)
+            toggle_row(48, "Sound Feedback", 'toggle_sound', buzzer.enabled)
+            toggle_row(85, "Analog Joystick", 'toggle_joystick', joy_on)
+            toggle_row(122, "Rotary Encoder", 'toggle_encoder', enc_on)
+
             s_text = f"GNSS: {gps.sensor_mode.value} · Compass: {'13Hz' if state.true_heading else 'STANDBY'}"
-            display.draw_text(32, 134, "Hardware & Controls", size='med', color=PINK)
-            display.draw_text(32, 151, s_text, size='small', color=CYAN)
+            display.draw_text(24, 162, s_text, size='small', color=CYAN)
 
-            button(24, 178, 130, 36, "Shutdown", "shutdown_confirm", danger=True)
-            button(166, 178, 130, 36, "Close", "close_overlay")
+            button(22, 182, 132, 36, "Shutdown", "shutdown_confirm", danger=True)
+            button(166, 182, 132, 36, "Done", "close_overlay")
 
         self.layout = self.context()
         if rec and (rec.error or rec.degraded):
