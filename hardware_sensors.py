@@ -49,8 +49,39 @@ class LiveSensors:
                 self._compass = None
             return self._compass
 
-    def compass_sample(self, magnetic_heading, calibrated, timestamp=None):
-        # Calibration, axis orientation and tilt compensation belong to the
+    def compass_age_ms(self):
+        with self.lock:
+            if not self._compass:
+                return None
+            return round((self.clock() - self._compass.timestamp) * 1000.0, 1)
+
+    def compass_status(self):
+        with self.lock:
+            if not self._compass:
+                return "UNAVAILABLE"
+            if not nav.fresh_sample(self._compass.timestamp, self.clock(), 2.0):
+                return "STALE"
+            if not self._compass.is_calibrated:
+                return "UNCALIBRATED"
+            if self._compass.magnetic_disturbance:
+                return f"DISTURBED:{self._compass.disturbance_reason or 'FIELD'}"
+            return "LIVE"
+
+    def compass_sample(
+        self,
+        magnetic_heading,
+        calibrated,
+        timestamp=None,
+        *,
+        field_mag=None,
+        ref_field_mag=None,
+        magnetic_disturbance=False,
+        disturbance_reason="",
+        cal_status="VERIFIED",
+        alignment_verified=True,
+        sensor_rate_hz=None,
+    ):
+        # Calibration, axis orientation and level assumption belong to the
         # selected sensor driver. Never assume that a raw vector is a heading.
         stamp = self.clock() if timestamp is None else timestamp
         if (type(calibrated) is not bool or not nav.finite_number(magnetic_heading)
@@ -58,7 +89,18 @@ class LiveSensors:
             self.disconnect_compass()
             return False
         with self.lock:
-            self._compass = nav.CompassReading(magnetic_heading, stamp, calibrated)
+            self._compass = nav.CompassReading(
+                magnetic_heading,
+                stamp,
+                calibrated,
+                field_mag=field_mag,
+                ref_field_mag=ref_field_mag,
+                magnetic_disturbance=bool(magnetic_disturbance),
+                disturbance_reason=str(disturbance_reason or ""),
+                cal_status=str(cal_status or "VERIFIED"),
+                alignment_verified=bool(alignment_verified),
+                sensor_rate_hz=sensor_rate_hz,
+            )
         return True
 
     def feed_nmea(self, data):

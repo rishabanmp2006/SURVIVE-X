@@ -175,41 +175,75 @@ def main():
     if args.compass_diag:
         wp_mgr = navigation.WaypointManager(args.waypoints)
         target_wp = wp_mgr.get_active_waypoint()
-        link = BridgeLink(calibrator=calibration, sensor_only=True, ui_metrics=True)
+        link = BridgeLink(calibrator=calibration, sensor_only=True, ui_metrics=True, nav_lease_sync=True)
         endpoint = SimpleNamespace(live_sensors=sensors)
         t0 = time.monotonic()
         next_print = 0.0
-        print(f"=== SURVIVE-X Compass Tracking Diagnostic (cal={cal_file}) ===", flush=True)
-        print(f"Axis mapping: revX={calibration.reverse_x} revY={calibration.reverse_y} revZ={calibration.reverse_z} "
-              f"swapXY={getattr(calibration, 'swap_xy', False)} mount={calibration.mounting_offset_deg:+.1f}deg", flush=True)
+        last_tx_sent = None
+        last_tx_at = 0.0
+        print(f"=== SURVIVE-X Compass & Target Sync Diagnostic (cal={cal_file}) ===", flush=True)
+        print(f"Cal Status: status={calibration.cal_status} align_ver={calibration.alignment_verified} "
+              f"refB={calibration.ref_field_mag:.1f} revX={calibration.reverse_x} revY={calibration.reverse_y} "
+              f"revZ={calibration.reverse_z} swapXY={getattr(calibration, 'swap_xy', False)} "
+              f"mount={calibration.mounting_offset_deg:+.1f}deg", flush=True)
         try:
             while running:
                 link.update(endpoint)
                 now_m = time.monotonic()
-                if now_m < next_print:
-                    time.sleep(0.02)
-                    continue
-                next_print = now_m + 0.25
-                rx, ry, rz = calibration.last_raw
-                cvec = calibration.calibrated_vector(rx, ry, rz) or (0.0, 0.0, 0.0)
                 gps = sensors.gps()
                 compass = sensors.compass()
                 state = navigation.NavigationState.from_readings(gps, compass, args.declination)
                 sol = state.to_destination(target_wp)
+                trusted = bool(compass and compass.validate()[0])
                 mag_h = compass.magnetic_heading_deg if compass else None
-                host_target = sol.turn_angle_deg if sol.turn_angle_deg is not None else ((0.0 - mag_h + 360.0) % 360.0 if mag_h is not None else None)
-                tel = link.get_magnetometer_telemetry() or {}
+                host_target = (
+                    sol.turn_angle_deg % 360.0 if (trusted and sol.turn_angle_deg is not None)
+                    else ((0.0 - mag_h + 360.0) % 360.0 if (trusted and mag_h is not None) else None)
+                )
+                if link.confirmed:
+                    if host_target is not None:
+                        delta_tx = abs((host_target - last_tx_sent + 180.0) % 360.0 - 180.0) if last_tx_sent is not None else 999.0
+                        if delta_tx >= 0.3 or (now_m - last_tx_at) >= 0.6:
+                            link.send_nav_lease(host_target, 2500)
+                            last_tx_sent = host_target
+                            last_tx_at = now_m
+                    elif last_tx_sent is not None:
+                        link.send_nav_lease(0.0, 0)
+                        last_tx_sent = None
+                        last_tx_at = now_m
+
+                if now_m < next_print:
+                    time.sleep(0.02)
+                    continue
+                next_print = now_m + 0.25
+
+                ts_str = time.strftime("%H:%M:%S", time.localtime()) + f".{int((time.time() % 1) * 1000):03d}"
+                rx, ry, rz = calibration.last_raw
+                cvec = calibration.calibrated_vector(rx, ry, rz) or (0.0, 0.0, 0.0)
+                mag_b = (cvec[0] ** 2 + cvec[1] ** 2) ** 0.5
+                tel = link.get_magnetometer_telemetry()
+                tel_age_ms = round((now_m - link.last_telemetry_ts) * 1000) if link.last_telemetry_ts else None
+                tel_state = "UNAVAILABLE" if not isinstance(tel, dict) else ("STALE" if (tel_age_ms is not None and tel_age_ms > 1500) else "LIVE")
                 mcu_tgt = tel.get('target_deg') if isinstance(tel, dict) else None
                 mcu_shw = tel.get('shown_deg') if isinstance(tel, dict) else None
-                hz = link.compass_sample_count / max(0.1, now_m - t0)
-                age_ms = round((time.time() - compass.timestamp) * 1000) if compass else None
+                mcu_scr = tel.get('screen', 'UNKNOWN') if isinstance(tel, dict) else 'UNAVAILABLE'
+                mcu_anim = tel.get('anim', 0) if isinstance(tel, dict) else 0
+                hz = link.live_sample_rate_hz() or round(link.compass_sample_count / max(0.1, now_m - t0), 1)
+                age_ms = sensors.compass_age_ms()
+                c_status = sensors.compass_status()
+                rpc_err = link.nav_lease_fail_count + link.telemetry_fail_count
                 print(
-                    f"raw=({int(rx)},{int(ry)},{int(rz)}) corr=({cvec[0]:.1f},{cvec[1]:.1f}) "
+                    f"[{ts_str}] status={c_status} cal={calibration.cal_status} "
+                    f"raw=({int(rx)},{int(ry)},{int(rz)}) corr=({cvec[0]:.1f},{cvec[1]:.1f},{cvec[2]:.1f}) "
+                    f"B={mag_b:.1f}/{calibration.ref_field_mag:.1f} "
                     f"mag={f'{mag_h:.1f}' if mag_h is not None else 'N/A'} "
                     f"true={f'{state.true_heading:.1f}' if state.true_heading is not None else 'N/A'} "
-                    f"host_tgt={f'{host_target:.1f}' if host_target is not None else 'N/A'} "
-                    f"mcu_last_tgt={mcu_tgt} mcu_last_shw={mcu_shw} "
-                    f"age_ms={age_ms} hz={hz:.1f}",
+                    f"scr={mcu_scr} host_tgt={f'{host_target:.1f}' if host_target is not None else 'NONE'} "
+                    f"tx_tgt={f'{link.last_tx_target_deg:.1f}' if link.last_tx_target_deg is not None else 'NONE'} "
+                    f"mcu_acc={f'{link.last_mcu_accepted_target:.1f}' if link.last_mcu_accepted_target is not None else 'NONE'} "
+                    f"mcu_tgt={mcu_tgt} mcu_shw={mcu_shw} anim={mcu_anim} tel={tel_state} "
+                    f"age_ms={age_ms} tel_age_ms={tel_age_ms} seq={link.compass_seq} "
+                    f"tx={link.nav_lease_tx_count} rpc_err={rpc_err} hz={hz:.1f}",
                     flush=True,
                 )
         finally:
@@ -320,6 +354,7 @@ def main():
         ui_metrics=args.ui_metrics,
         joystick_enabled=joy_cal.profile.joystick_enabled,
         encoder_enabled=joy_cal.profile.encoder_enabled,
+        nav_lease_sync=True,
     )
     trace = None
     if args.touch_benchmark:

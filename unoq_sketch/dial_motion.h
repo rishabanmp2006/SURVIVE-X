@@ -2,8 +2,14 @@
 #include <math.h>
 #include <stdint.h>
 
+inline float dialNorm360(float deg) {
+  float r = fmodf(deg, 360.0f);
+  return r < 0.0f ? r + 360.0f : r;
+}
+
 inline float dialDifference(float target, float current) {
-  return fmodf(target - current + 540.f, 360.f) - 180.f;
+  float d = dialNorm360(target - current);
+  return d >= 180.0f ? d - 360.0f : d;
 }
 
 inline float dialStep(float target, float current, uint32_t elapsedMs) {
@@ -11,7 +17,7 @@ inline float dialStep(float target, float current, uint32_t elapsedMs) {
   float magnitude = fabsf(diff);
   float step = fminf(magnitude, fminf(0.55f * elapsedMs,
                          fmaxf(0.5f, magnitude * elapsedMs / 88.0f)));
-  return fmodf(current + copysignf(step, diff) + 360.0f, 360.0f);
+  return dialNorm360(current + copysignf(step, diff));
 }
 
 inline bool dialFresh(uint32_t deadline, uint32_t now) {

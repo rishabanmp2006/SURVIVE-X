@@ -449,23 +449,29 @@ void animateDial() {
     }
     k_mutex_unlock(&telemetryMutex);
   }
+  bool navScreen = (guiActive && strcmp(activeScreen, "NAVIGATION") == 0);
   if (applyLease) {
     if (clearLease) {
       animating = false;
       lastArrowDisappearReason = ARROW_REASON_EXPLICIT_CLEAR;
-      paintDial(false);
-      transferRegion(dialX, dialY, 81, 81, dial.getBuffer(), 81);
+      if (navScreen) {
+        paintDial(false);
+        transferRegion(dialX, dialY, 81, 81, dial.getBuffer(), 81);
+      }
       return;
     }
     bool wasAnimating = animating;
-    targetAngle = newTarget;
+    targetAngle = dialNorm360(newTarget);
     arrowDeadline = newDeadline;
     bool fresh = dialFresh(arrowDeadline, now);
     if (!wasAnimating && fresh) {
       shownAngle = targetAngle;
-      paintDial(true);
-      transferRegion(dialX, dialY, 81, 81, dial.getBuffer(), 81);
+      if (navScreen) {
+        paintDial(true);
+        transferRegion(dialX, dialY, 81, 81, dial.getBuffer(), 81);
+      }
       ++dialFramesRendered;
+      lastStep = now;
     }
     animating = fresh;
   }
@@ -475,19 +481,26 @@ void animateDial() {
     animating = false;
     ++leaseExpirationCount;
     lastArrowDisappearReason = ARROW_REASON_LEASE_EXPIRED;
-    paintDial(false);
-    transferRegion(dialX, dialY, 81, 81, dial.getBuffer(), 81);
+    if (navScreen) {
+      paintDial(false);
+      transferRegion(dialX, dialY, 81, 81, dial.getBuffer(), 81);
+    }
     return;
   }
   if (now - lastStep < 32) return;
   float diff = dialDifference(targetAngle, shownAngle);
-  if (fabsf(diff) < 0.1f) return;
+  if (fabsf(diff) < 0.05f) {
+    shownAngle = targetAngle;
+    return;
+  }
 
   // Proportional easing with shortest-arc stepping
   shownAngle = dialStep(targetAngle, shownAngle, min(now-lastStep, (uint32_t)64));
-  paintDial(true);
-  // The rotating needle lies within 34 pixels of centre. The outer ring is static.
-  transferRegion(dialX+6, dialY+6, 69, 69, dial.getBuffer()+6*81+6, 81);
+  if (navScreen) {
+    paintDial(true);
+    // The rotating needle lies within 34 pixels of centre. The outer ring is static.
+    transferRegion(dialX+6, dialY+6, 69, 69, dial.getBuffer()+6*81+6, 81);
+  }
   ++dialFramesRendered;
   lastStep = now;
 }
@@ -601,7 +614,7 @@ void drawParsedOp(const ParsedOp &p, Adafruit_GFX &surface, int top, bool buffer
     if (!buffered || top <= p.c) {
       dialX = p.b;
       dialY = p.c;
-      targetAngle = (float)p.a;
+      targetAngle = dialNorm360((float)p.a);
       dialColor = p.color;
       dialBg = p.color2;
       if (!animating) shownAngle = targetAngle;
@@ -1395,14 +1408,14 @@ String onMagTelemetry() {
     k_mutex_unlock(&telemetryMutex);
   }
 
-  char buf[288];
+  char buf[352];
   snprintf(buf, sizeof(buf),
-           "{\"id\":%u,\"phase\":%u,\"err\":%lu,\"drdy\":%lu,\"ovl\":%lu,\"valid\":%lu,\"emit\":%lu,\"rec\":%lu,\"age\":%lu,\"render_max_ms\":%lu,\"mag_gap_max_ms\":%lu,\"lease_exp\":%lu,\"dial_frames\":%lu,\"disappear\":%u,\"target_deg\":%.1f,\"shown_deg\":%.1f}",
+           "{\"id\":%u,\"phase\":%u,\"err\":%lu,\"drdy\":%lu,\"ovl\":%lu,\"valid\":%lu,\"emit\":%lu,\"rec\":%lu,\"age\":%lu,\"render_max_ms\":%lu,\"mag_gap_max_ms\":%lu,\"lease_exp\":%lu,\"dial_frames\":%lu,\"disappear\":%u,\"target_deg\":%.1f,\"shown_deg\":%.1f,\"anim\":%u,\"screen\":\"%s\"}",
            chipId, phase, (unsigned long)err, (unsigned long)drdy,
            (unsigned long)ovl, (unsigned long)valid, (unsigned long)emit,
            (unsigned long)rec, (unsigned long)age, (unsigned long)maxRenderMs, (unsigned long)maxMagGapMs,
            (unsigned long)leaseExpirationCount, (unsigned long)dialFramesRendered, (unsigned)lastArrowDisappearReason,
-           (double)targetAngle, (double)shownAngle);
+           (double)dialNorm360(targetAngle), (double)dialNorm360(shownAngle), animating ? 1U : 0U, activeScreen);
   return String(buf);
 }
 
@@ -1418,21 +1431,25 @@ String onTouchDiag() {
 }
 
 String onNavLease(String sess, float target, uint32_t ttlMs) {
-  if (sess.length() > 0 && sess != activeSession) return String("ERR:SESSION");
   uint32_t ttl = min(ttlMs, (uint32_t)3000);
   uint32_t deadline = millis() + ttl;
+  float normTarget = dialNorm360(target);
   if (k_mutex_lock(&telemetryMutex, K_MSEC(20)) != 0) {
     return String("ERR:LOCK");
   }
+  if (sess.length() > 0 && sess != activeSession) {
+    k_mutex_unlock(&telemetryMutex);
+    return String("ERR:SESSION");
+  }
   pendingLeaseClear = (ttlMs == 0);
-  pendingLeaseTarget = target;
+  pendingLeaseTarget = normTarget;
   pendingLeaseDeadline = deadline;
   pendingLeaseUpdate = true;
   k_mutex_unlock(&telemetryMutex);
   if (ttlMs == 0) {
     return String("OK,CLEARED");
   }
-  return String("OK,") + String(deadline);
+  return String("OK,") + String(deadline) + String(",") + String(normTarget, 1);
 }
 
 String onJoyDiag() {

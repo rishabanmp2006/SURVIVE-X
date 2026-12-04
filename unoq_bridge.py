@@ -18,8 +18,9 @@ MAX_TRANSACTION_RECORDS = 130
 
 
 class BridgeLink:
-    def __init__(self, bridge_factory=None, clock=time.monotonic, calibrator=None, sensor_only=False, touch_points=None, ui_metrics=False, joystick_enabled=True, encoder_enabled=True):
+    def __init__(self, bridge_factory=None, clock=time.monotonic, calibrator=None, sensor_only=False, touch_points=None, ui_metrics=False, joystick_enabled=True, encoder_enabled=True, nav_lease_sync=False):
         self.ui_metrics = ui_metrics
+        self.nav_lease_sync = bool(nav_lease_sync)
         self.joystick_enabled = bool(joystick_enabled)
         self.encoder_enabled = bool(encoder_enabled)
         self.touch_points = touch_points
@@ -48,6 +49,21 @@ class BridgeLink:
         self.compass_ages_ms = []
         self.frame_latencies_ms = []
         self.latest_telemetry = None
+        self.last_telemetry_ts = None
+        self.telemetry_fail_count = 0
+        self.nav_lease_tx_count = 0
+        self.nav_lease_fail_count = 0
+        self.last_tx_target_deg = None
+        self.last_tx_target_ts = None
+        self.last_mcu_accepted_target = None
+        self.last_nav_lease_err = ""
+        self._lease_lock = threading.Lock()
+        self._pending_nav_lease = None
+        self._last_nav_lease_sent_at = 0.0
+        self._last_nav_lease_target = None
+        self.last_compass_assessment = None
+        self.last_compass_sample_mono = None
+        self._compass_sample_times = []
         self.joy_config = None
         self.joy_config_ok = False
         self.controls_config_ok = True
@@ -194,14 +210,29 @@ class BridgeLink:
                 self.events.put(('connected',))
                 while not self.stop.is_set():
                     now_t = time.monotonic()
-                    if (self.sensor_only or self.ui_metrics) and (now_t - last_telemetry_poll >= 2.0):
+                    tel_interval = 0.25 if self.sensor_only else 1.0
+                    if (self.sensor_only or self.ui_metrics) and (now_t - last_telemetry_poll >= tel_interval):
                         last_telemetry_poll = now_t
                         try:
                             t_res = bridge.call('sx_mag_telemetry', timeout=0.3)
                             if isinstance(t_res, str) and (t_res.startswith('{') or t_res.startswith('OK')):
-                                self.events.put(('telemetry', t_res))
+                                self.events.put(('telemetry', t_res, now_t))
                         except Exception:
-                            pass
+                            self.events.put(('telemetry_err',))
+
+                    lease_req = None
+                    with self._lease_lock:
+                        lease_req, self._pending_nav_lease = self._pending_nav_lease, None
+                    if lease_req is not None:
+                        l_sess, l_tgt, l_ttl = lease_req
+                        try:
+                            l_res = bridge.call('sx_nav_lease', l_sess, float(l_tgt), int(l_ttl), timeout=0.3)
+                            if isinstance(l_res, str) and l_res.startswith('OK'):
+                                self.events.put(('nav_lease_ack', l_sess, l_tgt, l_ttl, l_res, now_t))
+                            else:
+                                self.events.put(('nav_lease_err', str(l_res)))
+                        except Exception as exc:
+                            self.events.put(('nav_lease_err', str(exc)[:80]))
 
                     try:
                         records = self.work.get(timeout=0.02)
@@ -276,6 +307,72 @@ class BridgeLink:
             if bridge is not None:
                 try: bridge.disconnect()
                 except Exception: pass
+
+    def _ingest_compass_sample(self, raw_xyz, age_ms):
+        if not self.sensors:
+            return
+        now_m = self.clock()
+        self._compass_sample_times.append(now_m)
+        self._compass_sample_times = [t for t in self._compass_sample_times if now_m - t <= 2.0]
+        rate_hz = None
+        if len(self._compass_sample_times) >= 3:
+            dt = self._compass_sample_times[-1] - self._compass_sample_times[0]
+            if dt > 0.05:
+                rate_hz = round((len(self._compass_sample_times) - 1) / dt, 1)
+        if getattr(self.calibrator, 'calibrating', False):
+            heading, calibrated = self.calibrator.add_sample(*raw_xyz)
+            info = self.calibrator.assess_sample(*raw_xyz) if hasattr(self.calibrator, 'assess_sample') else {}
+        elif hasattr(self.calibrator, 'assess_sample'):
+            info = self.calibrator.assess_sample(*raw_xyz)
+            heading = info.get('heading_deg')
+            calibrated = bool(info.get('is_calibrated'))
+        else:
+            heading, calibrated = self.calibrator.measure(*raw_xyz)
+            info = {}
+        self.last_compass_assessment = info
+        self.last_compass_sample_mono = now_m
+        if heading is None:
+            self.sensors.disconnect_compass()
+            return
+        base_time = self.sensors.clock() if hasattr(self.sensors, 'clock') else time.time()
+        sample_ts = base_time - age_ms / 1000.0
+        try:
+            self.sensors.compass_sample(
+                heading,
+                calibrated,
+                sample_ts,
+                field_mag=info.get('field_mag_xy'),
+                ref_field_mag=info.get('ref_field_mag'),
+                magnetic_disturbance=bool(info.get('disturbance', False)),
+                disturbance_reason=str(info.get('disturbance_reason', '')),
+                cal_status=str(info.get('cal_status', 'VERIFIED' if calibrated else 'UNCALIBRATED')),
+                alignment_verified=bool(info.get('alignment_verified', getattr(self.calibrator, 'alignment_verified', False))),
+                sensor_rate_hz=rate_hz,
+            )
+        except TypeError:
+            self.sensors.compass_sample(heading, calibrated, sample_ts)
+        self.compass_sample_count += 1
+
+    def send_nav_lease(self, target_deg, ttl_ms=2500):
+        """Queue a non-blocking MCU dial lease update without disturbing frame transmission."""
+        if not self.active or not self.encoder:
+            return False
+        norm_tgt = 0.0 if target_deg is None else (float(target_deg) % 360.0)
+        ttl = max(0, min(int(ttl_ms), 3000))
+        with self._lease_lock:
+            self._pending_nav_lease = (self.encoder.session, round(norm_tgt, 2), ttl)
+        self.nav_lease_tx_count += 1
+        self._last_nav_lease_sent_at = self.clock()
+        self._last_nav_lease_target = None if ttl == 0 else norm_tgt
+        return True
+
+    def live_sample_rate_hz(self):
+        now_m = self.clock()
+        recent = [t for t in self._compass_sample_times if now_m - t <= 2.0]
+        if len(recent) < 2:
+            return 0.0
+        dt = recent[-1] - recent[0]
+        return round((len(recent) - 1) / dt, 1) if dt > 0.05 else 0.0
 
     def _clear_compass(self):
         self.confirmed = False
@@ -379,17 +476,25 @@ class BridgeLink:
                                 (x or y or z) and self.sensors):
                             self.last_backup_sample_count = valid_cnt
                             with self.compass_lock:
-                                if self.latest_compass is None:
-                                    heading, calibrated = self.calibrator.measure(x, y, z)
-                                    if heading is not None:
-                                        base_time = self.sensors.clock() if hasattr(self.sensors, 'clock') else time.time()
-                                        sample_time = base_time - (age_ms / 1000.0)
-                                        self.sensors.compass_sample(heading, calibrated, sample_time)
-                                        self.compass_sample_count += 1
+                                has_fast = self.latest_compass is not None
+                            if not has_fast:
+                                self._ingest_compass_sample((x, y, z), age_ms)
                     except Exception:
                         pass
             elif kind == 'telemetry':
                 self.latest_telemetry = event[1]
+                self.last_telemetry_ts = event[2] if len(event) > 2 else time.monotonic()
+            elif kind == 'telemetry_err':
+                self.telemetry_fail_count += 1
+            elif kind == 'nav_lease_ack':
+                _, _, l_tgt, l_ttl, _, ack_ts = event
+                self.last_tx_target_deg = None if l_ttl == 0 else l_tgt
+                self.last_tx_target_ts = ack_ts
+                self.last_mcu_accepted_target = None if l_ttl == 0 else l_tgt
+                self.last_nav_lease_err = ""
+            elif kind == 'nav_lease_err':
+                self.nav_lease_fail_count += 1
+                self.last_nav_lease_err = event[1]
             elif kind == 'event' and self.encoder:
                 _, event_kind, session, frame_id, action, seq, received = event
                 if event_kind in ('touch','action'):
@@ -522,17 +627,7 @@ class BridgeLink:
                     self.compass_ages_ms.append(age_ms)
                     if len(self.compass_ages_ms) > 200:
                         self.compass_ages_ms.pop(0)
-                    heading, calibrated = (
-                        self.calibrator.add_sample(*sample[3])
-                        if getattr(self.calibrator, 'calibrating', False)
-                        else self.calibrator.measure(*sample[3])
-                    )
-                    if heading is None:
-                        self.sensors.disconnect_compass()
-                    else:
-                        base_time = self.sensors.clock() if hasattr(self.sensors, 'clock') else time.time()
-                        self.sensors.compass_sample(heading, calibrated, base_time - age_ms/1000.0)
-                        self.compass_sample_count += 1
+                    self._ingest_compass_sample(sample[3], age_ms)
                 else:
                     self.stale_compass_samples += 1
                     self.sensors.disconnect_compass()
@@ -575,6 +670,25 @@ class BridgeLink:
             self.dirty = False
         elif self.encoder.baseline and not self.encoder.pending and now-self.last_send>=0.4:
             self._send([self.encoder.ping(int(now*1000)&0xffffffff)])
+
+        if (self.nav_lease_sync and self.confirmed and self.encoder.baseline
+                and self.encoder.baseline[0] == 'NAVIGATION'
+                and any(op[0] == 'a' for op in self.encoder.baseline[1])
+                and hasattr(app, 'navigation_state') and hasattr(app, 'waypoint_mgr')):
+            try:
+                state = app.navigation_state()
+                sol = state.to_destination(app.waypoint_mgr.get_active_waypoint())
+                if sol.status.name == 'OK' and sol.turn_angle_deg is not None:
+                    tgt = round(sol.turn_angle_deg % 360.0, 1)
+                    if (now - self._last_nav_lease_sent_at >= 0.12 and
+                            (self._last_nav_lease_target is None
+                             or abs((tgt - self._last_nav_lease_target + 180.0) % 360.0 - 180.0) >= 0.5
+                             or now - self._last_nav_lease_sent_at >= 1.0)):
+                        self.send_nav_lease(tgt, 2500)
+                elif self._last_nav_lease_target is not None:
+                    self.send_nav_lease(0.0, 0)
+            except Exception:
+                pass
 
     @staticmethod
     def _touch_layout(app):

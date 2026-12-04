@@ -234,11 +234,14 @@ class Handheld:
         now = time.time()
         gps = state.gps
 
-        # 1. INVALID_SAMPLE: check NaN, bounds, magnetic anomalies
+        # 1. INVALID_SAMPLE / MAG_DISTURBANCE: check NaN, bounds, magnetic anomalies
         if state.compass:
             h = state.compass.magnetic_heading_deg
             if not finite_number(h) or not (0.0 <= h < 360.0):
                 return ("INVALID_SAMPLE", "Compass heading out of bounds")
+            if getattr(state.compass, 'magnetic_disturbance', False):
+                reason = getattr(state.compass, 'disturbance_reason', '') or 'FIELD'
+                return ("MAG_DISTURBANCE", f"Magnetic interference ({reason}); move from metal")
         if gps.lat is not None and gps.lon is not None:
             if not finite_number(gps.lat) or not (-90.0 <= gps.lat <= 90.0) or \
                not finite_number(gps.lon) or not (-180.0 <= gps.lon <= 180.0):
@@ -764,6 +767,8 @@ class Handheld:
             if state.true_heading is not None:
                 comp_badge_text = 'CMP' if gps.sensor_mode.name == 'SIMULATED' else ('PHONE' if gps.sensor_mode.name == 'PHONE' else '13Hz')
                 comp_badge_color = CYAN
+            elif state.compass and getattr(state.compass, 'magnetic_disturbance', False):
+                comp_badge_text, comp_badge_color = 'MAG!', AMBER
             else:
                 comp_badge_text, comp_badge_color = ('CAL', AMBER) if (state.compass and not state.compass.is_calibrated) else ('NO CMP', RED)
             theme.draw_badge(display, 126 + bw1, 6, comp_badge_text, comp_badge_color,
@@ -871,7 +876,10 @@ class Handheld:
             h_str = f"{heading:03.0f}°" if heading is not None else "---°"
             display.draw_text(12, 82, h_str, size='large', color=TEXT_WHITE)
             display.draw_text(12, 104, cardinal_direction(heading), size='med', color=PINK)
-            display.draw_text(12, 120, compass if state.true_heading is None else "13Hz Live", size='small', color=NEON_LIME if state.true_heading else AMBER)
+            comp_rate = getattr(state.compass, 'sensor_rate_hz', None) if state.compass else None
+            comp_sub = ("MAG!" if (state.compass and getattr(state.compass, 'magnetic_disturbance', False))
+                        else (f"{comp_rate:.0f}Hz Live" if comp_rate else "13Hz Live") if state.true_heading is not None else compass)
+            display.draw_text(12, 120, comp_sub, size='small', color=NEON_LIME if state.true_heading else AMBER)
 
             # Enlarged Central Circular Dial (cx=160, cy=100; cardinal arc halo strictly outside 81x81 dial)
             cx, cy = 160, 100
@@ -891,8 +899,8 @@ class Handheld:
                 rd = math.radians(diag_deg)
                 display.draw_line(round(cx + 58 * math.sin(rd)), round(cy - 58 * math.cos(rd)),
                                   round(cx + 61 * math.sin(rd)), round(cy - 61 * math.cos(rd)), PURPLE)
-            # Invisible Midnight backing covers draw_nav_arrow(38) cleanly for fast DELTA updates
-            display.draw_rect(121, 61, 78, 78, MIDNIGHT)
+            # Exact 81x81 Midnight backing covers draw_nav_arrow(cx=160, cy=100, r=38) & MCU dial(120,60,81,81)
+            display.draw_rect(120, 60, 81, 81, MIDNIGHT)
             preview = ui.live_sensors.experimental_heading() if gps.sensor_mode.name == 'PHONE' and state.true_heading is None else None
             if preview is not None:
                 display.draw_nav_arrow(cx, cy, 38, relative_turn_angle_deg(0, preview), 'OK', 'NORTH')
@@ -1170,11 +1178,19 @@ class Handheld:
             # System & Sensors Screen
             if self.page == 3:
                 # Enlarged Standalone Neon Horizon Compass Dial (cx=160, cy=98, r=72 -> 144px diameter)
-                back('Compass', badges=[("13Hz LIVE", NEON_LIME) if state.compass and state.compass.is_calibrated else ("CALIBRATE", AMBER)])
+                comp_disturbed = bool(state.compass and getattr(state.compass, 'magnetic_disturbance', False))
+                comp_cal = getattr(ui, 'compass_calibrator', None)
+                cal_stat = getattr(state.compass, 'cal_status', getattr(comp_cal, 'cal_status', 'VERIFIED')) if state.compass else 'UNVERIFIED'
+                rate_hz = getattr(state.compass, 'sensor_rate_hz', None) if state.compass else None
+                rate_str = f"{rate_hz:.0f}Hz" if rate_hz else "13Hz"
+                hdr_badge = (("DISTURBED", AMBER) if comp_disturbed
+                             else (f"{rate_str} LIVE", NEON_LIME) if (state.compass and state.compass.is_calibrated)
+                             else ("CALIBRATE", AMBER))
+                back('Compass', badges=[hdr_badge])
                 cx, cy, radius = 160, 98, 72
 
                 # Concentric glow rings & crisp radial tick marks
-                display.draw_circle(cx, cy, radius, CYAN, 2)
+                display.draw_circle(cx, cy, radius, AMBER if comp_disturbed else CYAN, 2)
                 display.draw_circle(cx, cy, radius - 6, PURPLE, 1)
 
                 for deg in range(0, 360, 10):
@@ -1197,14 +1213,16 @@ class Handheld:
                     ly = round(cy - (radius - 16) * math.cos(c_rad)) - 5
                     display.draw_text(lx, ly, lbl, size='med', color=lbl_col)
 
-                if raw_h is not None:
+                if raw_h is not None and not comp_disturbed:
                     rad = math.radians(needle_deg)
                     # Preserves exact r_len=56 needle segment required by compass tests
                     nx56 = int(cx + 56 * math.sin(rad))
                     ny56 = int(cy - 56 * math.cos(rad))
+                    px_off = round(math.cos(rad))
+                    py_off = round(math.sin(rad))
                     display.draw_line(cx, cy, nx56, ny56, NEON_LIME)
-                    display.draw_line(cx - 1, cy, nx56 - 1, ny56, NEON_LIME)
-                    display.draw_line(cx + 1, cy, nx56 + 1, ny56, NEON_LIME)
+                    display.draw_line(cx - px_off, cy - py_off, nx56 - px_off, ny56 - py_off, NEON_LIME)
+                    display.draw_line(cx + px_off, cy + py_off, nx56 + px_off, ny56 + py_off, NEON_LIME)
                     # Extended tip to fit enlarged 144px bezel cleanly
                     nx_tip = int(cx + 62 * math.sin(rad))
                     ny_tip = int(cy - 62 * math.cos(rad))
@@ -1219,11 +1237,17 @@ class Handheld:
                 decl = ui.declination_deg if gps.sensor_mode.name == 'SIMULATED' else ui.live_declination
                 display.draw_text(10, 44, "DECL", size='small', color=MUTED)
                 display.draw_text(10, 58, f"{decl:+g}°" if decl is not None else "Auto", size='med', color=CYAN)
-                display.draw_text(244, 44, "RATE", size='small', color=MUTED)
-                display.draw_text(244, 58, "13Hz Cal" if h_is_cal else "Uncal", size='med', color=NEON_LIME if h_is_cal else AMBER)
+                display.draw_text(244, 44, "STATE", size='small', color=MUTED)
+                state_txt = ("DISTURB" if comp_disturbed
+                             else f"{rate_str} Ok" if (h_is_cal and cal_stat == 'VERIFIED')
+                             else f"{rate_str} Leg" if h_is_cal else "Uncal")
+                display.draw_text(244, 58, state_txt, size='med', color=RED if comp_disturbed else (NEON_LIME if h_is_cal else AMBER))
 
-                # Prominent Centered Heading Hero below dial (y=172..196)
-                if raw_h is not None:
+                # Prominent Centered Heading Hero below dial (y=171..195)
+                if comp_disturbed:
+                    unit_lbl = "ALERT"
+                    h_str = "MAG DISTURB"
+                elif raw_h is not None:
                     unit_lbl = "TRUE" if h_is_true else "MAG"
                     h_str = f"{raw_h:05.1f}° {card}"
                 else:
@@ -1231,9 +1255,11 @@ class Handheld:
                     h_str = "NO HEADING"
                 hw = measure(h_str, 'huge')
                 hx = max(8, (272 - hw) // 2)
-                display.draw_text(hx, 171, h_str, size='huge', color=NEON_LIME if raw_h is not None else AMBER)
-                theme.draw_badge(display, min(272, hx + hw + 8), 176, unit_lbl, CYAN if h_is_true else PURPLE,
-                                 text_color=MIDNIGHT if h_is_true else TEXT_WHITE)
+                display.draw_text(hx, 171, h_str, size='huge',
+                                  color=RED if comp_disturbed else (NEON_LIME if raw_h is not None else AMBER))
+                theme.draw_badge(display, min(272, hx + hw + 8), 176, unit_lbl,
+                                 AMBER if comp_disturbed else (CYAN if h_is_true else PURPLE),
+                                 text_color=MIDNIGHT if (comp_disturbed or h_is_true) else TEXT_WHITE)
 
                 row(200, [('Calibrate', 'compass_cal'), ('Details', 'sensor_details'), ('Overview', 'back')], 34)
 
@@ -1255,7 +1281,7 @@ class Handheld:
                     theme.draw_icon(display, 'compass', 160, 60, PINK, bg_color=SURFACE)
                     display.draw_text(18, 86, "Keep the device away from metal objects.", size='small', color=TEXT_WHITE)
                     display.draw_text(18, 104, "Keep the device level during calibration.", size='small', color=MUTED)
-                    cal_badge = "Calibrated" if cal.is_calibrated else "Uncalibrated"
+                    cal_badge = getattr(cal, 'cal_status', 'VERIFIED') if cal.is_calibrated else "UNCALIBRATED"
                     align_badge = "North Verified" if getattr(cal, 'alignment_verified', False) else "Align Unverified"
                     display.draw_text(18, 124, f"Profile: {cal_badge}  |  {align_badge}", size='small', color=NEON_LIME if cal.is_calibrated else AMBER)
                     row(148, [('START', 'cal_start', {'prominent': True})], 34)
@@ -1265,8 +1291,8 @@ class Handheld:
                     # Screen 2: Slow 360 Rotation
                     back('Compass Calibration')
                     display.draw_rect(4, 32, 312, 150, SURFACE, border_color=PURPLE, border_radius=10)
-                    display.draw_text(14, 40, "Slowly rotate the entire device.", size='med', color=TEXT_WHITE)
-                    display.draw_text(14, 58, "Keep flat & level in a full 360° circle.", size='small', color=MUTED)
+                    display.draw_text(14, 40, "Rotate 360 deg slowly flat & level.", size='med', color=TEXT_WHITE)
+                    display.draw_text(14, 58, "Keep away from metal / magnets (level only).", size='small', color=MUTED)
 
                     rcx, rcy, rr = 82, 122, 32
                     display.draw_circle(rcx, rcy, rr, theme.EDGE, 1)
@@ -1276,20 +1302,23 @@ class Handheld:
                         sy1 = round(rcy - (rr - 6) * math.cos(ang_rad))
                         sx2 = round(rcx + rr * math.sin(ang_rad))
                         sy2 = round(rcy - rr * math.cos(ang_rad))
-                        s_col = NEON_LIME if s_idx in cal.sectors_hit else theme.EDGE
+                        s_col = NEON_LIME if s_idx in cal.sectors_hit else RED
                         display.draw_line(sx1, sy1, sx2, sy2, s_col)
                     display.draw_line(rcx + rr - 2, rcy - 4, rcx + rr + 4, rcy - 10, CYAN)
                     display.draw_line(rcx + rr - 2, rcy - 4, rcx + rr - 7, rcy - 9, CYAN)
 
                     pct = int((cov / total) * 100) if total else 0
-                    ready, _ = cal.validate_calibration()
-                    display.draw_text(134, 88, f"Coverage: {cov}/{total} ({pct}%)", size='med', color=NEON_LIME if ready else CYAN)
-                    display.draw_rect(134, 110, 166, 12, MIDNIGHT, border_color=theme.EDGE, border_radius=5)
+                    ready, vmsg = cal.validate_calibration()
+                    miss = cal.missing_sectors() if hasattr(cal, 'missing_sectors') else []
+                    display.draw_text(134, 82, f"Sectors: {cov}/{total} ({pct}%)", size='med', color=NEON_LIME if ready else CYAN)
+                    display.draw_rect(134, 102, 166, 12, MIDNIGHT, border_color=theme.EDGE, border_radius=5)
                     fill_w = max(0, min(164, int(164 * cov / max(1, total))))
                     if fill_w > 0:
-                        display.draw_rect(135, 111, fill_w, 10, NEON_LIME if ready else CYAN, border_radius=4)
-                    display.draw_text(134, 130, f"Samples: {cal.sample_count} (min 24)", size='small', color=TEXT_WHITE)
-                    display.draw_text(134, 146, "Ready! Tap CONTINUE" if ready else "Keep rotating slowly...", size='small', color=NEON_LIME if ready else AMBER)
+                        display.draw_rect(135, 103, fill_w, 10, NEON_LIME if ready else CYAN, border_radius=4)
+                    miss_txt = f"Miss: {', '.join(miss[:4])}" if miss else f"Samples: {cal.sample_count} (all 8 ok)"
+                    display.draw_text(134, 122, display.fit_text(miss_txt, 174, 'small'), size='small', color=TEXT_WHITE)
+                    hint_txt = "Ready! Tap CONTINUE" if ready else display.fit_text(vmsg, 174, 'small')
+                    display.draw_text(134, 140, hint_txt, size='small', color=NEON_LIME if ready else AMBER)
 
                     row(186, [('CONTINUE' if ready else 'Wait...', 'cal_complete', {'prominent': ready}), ('Cancel', 'cal_cancel')], 32)
 
@@ -1326,14 +1355,15 @@ class Handheld:
                     # Screen 4: Calibration Complete
                     back('Calibration Complete')
                     display.draw_rect(4, 34, 312, 148, SURFACE, border_color=NEON_LIME, border_radius=10)
-                    display.draw_text(14, 44, "Calibration complete.", size='large', color=NEON_LIME)
+                    display.draw_text(14, 44, "Calibration verified (8/8).", size='large', color=NEON_LIME)
                     live_h, h_is_true, _ = self.display_compass_heading(state)
                     h_txt = f"{live_h:05.1f}° {cardinal_direction(live_h)}" if live_h is not None else "---°"
-                    display.draw_text(14, 76, f"Live Heading: {h_txt}", size='large', color=CYAN)
+                    display.draw_text(14, 74, f"Live Heading: {h_txt}", size='large', color=CYAN)
                     v_txt = "North alignment verified" if getattr(cal, 'alignment_verified', False) else "Alignment unverified (skipped)"
-                    display.draw_text(14, 106, v_txt, size='small', color=NEON_LIME if getattr(cal, 'alignment_verified', False) else AMBER)
-                    display.draw_text(14, 126, "Verify: N=0°, E=90°, S=180°, W=270°.", size='small', color=TEXT_WHITE)
-                    display.draw_text(14, 144, f"Mount Offset: {cal.mounting_offset_deg:+.1f}°", size='small', color=MUTED)
+                    display.draw_text(14, 104, v_txt, size='small', color=NEON_LIME if getattr(cal, 'alignment_verified', False) else AMBER)
+                    res_pct = cal.calibration_quality.get('residual_rms_pct', '?') if getattr(cal, 'calibration_quality', None) else '?'
+                    display.draw_text(14, 122, f"Fit Residual: {res_pct}%  |  Ref |B|: {getattr(cal, 'ref_field_mag', 0.0):.0f}", size='small', color=TEXT_WHITE)
+                    display.draw_text(14, 140, f"Verify N=0 E=90 S=180 W=270 | Off:{cal.mounting_offset_deg:+.1f}o", size='small', color=MUTED)
                     row(186, [('SAVE', 'cal_save', {'prominent': True}), ('RETRY', 'cal_start')], 32)
 
                 else:
@@ -2052,9 +2082,11 @@ class Handheld:
                 self._compass_cal_existed = bool(cal.cal_file and cal.cal_file.is_file())
                 self._compass_cal_snapshot = (
                     cal.is_calibrated, cal.offset_x, cal.offset_y, cal.offset_z,
-                    cal.scale_x, cal.scale_y, cal.scale_z,
+                    cal.scale_x, cal.scale_y, cal.scale_z, getattr(cal, 'cross_xy', 0.0),
                     cal.reverse_x, cal.reverse_y, cal.reverse_z, getattr(cal, 'swap_xy', False),
-                    cal.mounting_offset_deg, getattr(cal, 'alignment_verified', False), cal.provenance
+                    cal.mounting_offset_deg, getattr(cal, 'alignment_verified', False),
+                    getattr(cal, 'ref_field_mag', 0.0), getattr(cal, 'cal_status', 'UNVERIFIED'),
+                    dict(getattr(cal, 'calibration_quality', {})), cal.provenance
                 )
             cal.begin_calibration()
             self.align_samples = []
@@ -2114,9 +2146,11 @@ class Handheld:
                 snap = getattr(self, '_compass_cal_snapshot', None)
                 if snap is not None:
                     (cal.is_calibrated, cal.offset_x, cal.offset_y, cal.offset_z,
-                     cal.scale_x, cal.scale_y, cal.scale_z,
+                     cal.scale_x, cal.scale_y, cal.scale_z, cal.cross_xy,
                      cal.reverse_x, cal.reverse_y, cal.reverse_z, cal.swap_xy,
-                     cal.mounting_offset_deg, cal.alignment_verified, cal.provenance) = snap
+                     cal.mounting_offset_deg, cal.alignment_verified,
+                     cal.ref_field_mag, cal.cal_status,
+                     cal.calibration_quality, cal.provenance) = snap
                     if cal.cal_file:
                         try:
                             if cal.is_calibrated:

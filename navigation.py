@@ -275,6 +275,13 @@ class CompassReading:
     magnetic_heading_deg: float
     timestamp: float = 0.0
     is_calibrated: bool = True
+    field_mag: Optional[float] = None
+    ref_field_mag: Optional[float] = None
+    magnetic_disturbance: bool = False
+    disturbance_reason: str = ""
+    cal_status: str = "VERIFIED"
+    alignment_verified: bool = True
+    sensor_rate_hz: Optional[float] = None
 
     def validate(self, current_time: Optional[float] = None, max_staleness_sec: float = 5.0) -> Tuple[bool, str]:
         if self.is_calibrated is not True or not finite_number(self.magnetic_heading_deg):
@@ -282,6 +289,9 @@ class CompassReading:
         now = time.time() if current_time is None else current_time
         if not fresh_sample(self.timestamp, now, max_staleness_sec):
             return False, "Compass timestamp is invalid, stale or in the future."
+        if self.magnetic_disturbance:
+            reason = self.disturbance_reason or "UNTRUSTED_FIELD"
+            return False, f"Magnetic disturbance detected ({reason}); keep away from metal."
         return True, "OK"
 
 
@@ -579,6 +589,10 @@ class NavigationState:
             return NavSolution(NavStatus.POSITION_UNCERTAIN, "Target direction unresolved at this accuracy.",
                                distance, None, None, None, "—", "POSITION_UNCERTAIN")
         if self.true_heading is None:
+            if self.compass and self.compass.magnetic_disturbance:
+                reason = self.compass.disturbance_reason or "MAG_DISTURBANCE"
+                return NavSolution(NavStatus.MISSING_HEADING, f"Magnetic disturbance ({reason}); heading suspended.",
+                                   distance, bearing, None, None, "!", "MAG_DISTURBANCE")
             return NavSolution(NavStatus.MISSING_HEADING, "Heading unavailable.", distance, bearing,
                                None, None, "—", "HEADING_UNAVAILABLE")
         turn = relative_turn_angle_deg(bearing, self.true_heading)
